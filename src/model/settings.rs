@@ -92,6 +92,9 @@ pub struct AppConfig {
     pub log_wrap: LogWrap,
     /// Applies when the next stream capture is attached to its session.
     pub stream_output_scope: StreamOutputScope,
+    /// Continue buffering incoming RX data while the receive display is paused.
+    #[serde(default = "default_receive_while_paused")]
+    pub receive_while_paused: bool,
     /// Persisted Lua script paths shown in the script panel.
     pub scripts: Vec<PathBuf>,
     /// Directory Lua `monitor.save` writes under; `None` means the script's own directory.
@@ -134,6 +137,7 @@ impl Default for AppConfig {
             log_buffer_limit: DEFAULT_LOG_BUFFER_LIMIT,
             log_wrap: LogWrap::default(),
             stream_output_scope: StreamOutputScope::default(),
+            receive_while_paused: true,
             scripts: Vec::new(),
             script_output_dir: None,
             script_debug: false,
@@ -200,6 +204,10 @@ fn default_log_buffer_limit() -> u32 {
 }
 
 fn default_auto_check_updates() -> bool {
+    true
+}
+
+fn default_receive_while_paused() -> bool {
     true
 }
 
@@ -1060,6 +1068,24 @@ timer_interval_ms = 1
             !ConfigStore::load_from_path(path)
                 .config()
                 .auto_check_updates
+        );
+    }
+
+    #[test]
+    fn receive_while_paused_defaults_on_and_roundtrips() {
+        let dir = TempDir::new("receive-while-paused");
+        let path = dir.file(CONFIG_FILE_NAME);
+        fs::write(&path, "version = 1\n").unwrap();
+        let mut store = ConfigStore::load_from_path(path.clone());
+        assert!(store.config().receive_while_paused);
+
+        store
+            .update(|cfg| cfg.receive_while_paused = false)
+            .unwrap();
+        assert!(
+            !ConfigStore::load_from_path(path)
+                .config()
+                .receive_while_paused
         );
     }
 

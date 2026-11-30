@@ -184,6 +184,8 @@ pub struct SessionState {
     pub markers: super::log_marker::LogMarkers,
     /// Maximum receive-log payload kept, in bytes. Oldest rows are dropped past this cap.
     pub log_buffer_limit: usize,
+    /// Whether incoming RX data is retained while receive display is paused.
+    pub receive_while_paused: bool,
     #[allow(dead_code)]
     pub active_picker: Option<ActivePickerKind>,
     next_log_id: u64,
@@ -251,6 +253,7 @@ impl SessionState {
             retained_while_paused: Vec::new(),
             markers: Default::default(),
             log_buffer_limit: DEFAULT_LOG_BUFFER_LIMIT as usize,
+            receive_while_paused: true,
             active_picker: None,
             next_log_id: 4,
             next_sim_rx_seq: 0,
@@ -280,6 +283,7 @@ impl SessionState {
             retained_while_paused: Vec::new(),
             markers: Default::default(),
             log_buffer_limit: DEFAULT_LOG_BUFFER_LIMIT as usize,
+            receive_while_paused: true,
             active_picker: None,
             next_log_id: 1,
             next_sim_rx_seq: 0,
@@ -410,6 +414,11 @@ impl SessionState {
         self.logs.iter().map(|entry| entry.bytes.len()).sum()
     }
 
+    /// Sets whether incoming RX bytes are buffered while receive display is paused.
+    pub fn set_receive_while_paused(&mut self, enabled: bool) {
+        self.receive_while_paused = enabled;
+    }
+
     /// Sets the receive-log payload cap in bytes and drops the oldest rows past it.
     pub fn set_log_buffer_limit(&mut self, limit: usize) {
         self.log_buffer_limit = limit.max(1);
@@ -459,6 +468,10 @@ impl SessionState {
         if payload.is_empty() {
             return;
         }
+        if self.receive.paused && !self.receive_while_paused {
+            self.rx_line_open = false;
+            return;
+        }
         self.counters.rx_bytes += payload.len() as u64;
         if let Some(output) = &mut self.stream_output {
             output.record(&LogEntry::new(0, timestamp, LogDirection::Rx, payload));
@@ -499,6 +512,10 @@ impl SessionState {
     /// Injects a clearly-labelled simulated RX event.
     /// When receive display is paused, the event is retained until resume.
     pub fn inject_simulated_rx(&mut self, timestamp: impl Into<String>, bytes: Vec<u8>) {
+        if self.receive.paused && !self.receive_while_paused {
+            self.rx_line_open = false;
+            return;
+        }
         let id = self.next_log_id;
         self.next_log_id += 1;
         self.counters.rx_bytes += bytes.len() as u64;
@@ -1448,5 +1465,31 @@ mod tests {
         ));
         assert_eq!(state.counters.tx_bytes, prev_tx);
         assert_eq!(state.logs.len(), prev_logs);
+    }
+
+    #[test]
+    fn append_rx_bytes_discards_when_paused_and_receive_while_paused_is_false() {
+        let mut state = SessionState::new_real_session(SerialConfig::default(), true);
+        state.set_receive_while_paused(false);
+
+        // Partial line before pause leaves `rx_line_open == true`.
+        state.append_rx_bytes(b"PRE_", "12:00:00.000");
+        assert_eq!(state.logs.len(), 1);
+        assert_eq!(state.counters.rx_bytes, 4);
+
+        // Pause and send incoming RX: should be discarded completely.
+        state.set_receive_paused(true);
+        state.append_rx_bytes(b"DROPPED\n", "12:00:00.100");
+        assert_eq!(state.logs.len(), 1);
+        assert!(state.retained_while_paused.is_empty());
+        assert_eq!(state.counters.rx_bytes, 4);
+
+        // Resume: subsequent RX is accepted and does not merge into the pre-pause partial line.
+        state.set_receive_paused(false);
+        state.append_rx_bytes(b"AFTER\n", "12:00:00.200");
+        assert_eq!(state.logs.len(), 2);
+        assert_eq!(state.logs[0].bytes, b"PRE_");
+        assert_eq!(state.logs[1].bytes, b"AFTER\n");
+        assert_eq!(state.counters.rx_bytes, 10);
     }
 }

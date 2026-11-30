@@ -183,11 +183,13 @@ impl SessionTab {
         locale: Locale,
         initial_scripts: Vec<PathBuf>,
         log_buffer_limit: usize,
+        receive_while_paused: bool,
         cx: &mut Context<SashaApp>,
     ) -> Self {
         let mut state =
             SessionState::new_real_session(crate::model::config::SerialConfig::default(), false);
         state.set_log_buffer_limit(log_buffer_limit);
+        state.set_receive_while_paused(receive_while_paused);
         let motion = UiMotionState::new(
             state.receive.hex_mode,
             state.receive.show_timestamp,
@@ -782,21 +784,35 @@ impl SashaApp {
             })
         })
         .detach();
-        let _config_subscription = cx.observe(&config_store, |_, _, cx| cx.notify());
+        let _config_subscription = cx.observe(&config_store, |app, store, cx| {
+            let receive_while_paused = store.read(cx).config().receive_while_paused;
+            for tab in &mut app.tabs {
+                tab.state.set_receive_while_paused(receive_while_paused);
+            }
+            cx.notify();
+        });
         let theme_manager = ThemeHandle::get(cx);
         let _theme_subscription = cx.observe(&theme_manager, |_, _, cx| cx.notify());
         let update_manager = UpdateHandle::get(cx);
         let _update_subscription = cx.observe(&update_manager, |_, _, cx| cx.notify());
         let initial_theme = theme_manager.read(cx).nano();
-        let (locale, initial_scripts, log_buffer_limit) = {
+        let (locale, initial_scripts, log_buffer_limit, receive_while_paused) = {
             let cfg = config_store.read(cx).config();
             (
                 cfg.locale,
                 cfg.scripts.clone(),
                 cfg.log_buffer_limit as usize,
+                cfg.receive_while_paused,
             )
         };
-        let initial_tab = SessionTab::new(1, locale, initial_scripts, log_buffer_limit, cx);
+        let initial_tab = SessionTab::new(
+            1,
+            locale,
+            initial_scripts,
+            log_buffer_limit,
+            receive_while_paused,
+            cx,
+        );
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -1003,15 +1019,23 @@ impl SashaApp {
         TextSelection::clear(window, cx);
         let id = self.next_tab_id;
         self.next_tab_id += 1;
-        let (locale, initial_scripts, log_buffer_limit) = {
+        let (locale, initial_scripts, log_buffer_limit, receive_while_paused) = {
             let cfg = self.config_store.read(cx).config();
             (
                 cfg.locale,
                 cfg.scripts.clone(),
                 cfg.log_buffer_limit as usize,
+                cfg.receive_while_paused,
             )
         };
-        let tab = SessionTab::new(id, locale, initial_scripts, log_buffer_limit, cx);
+        let tab = SessionTab::new(
+            id,
+            locale,
+            initial_scripts,
+            log_buffer_limit,
+            receive_while_paused,
+            cx,
+        );
         self.tabs.push(tab);
         self.active_tab_id = id;
         self.notify_throughput_window(true, cx);
@@ -1504,6 +1528,7 @@ impl SashaApp {
                     .take_writer()
                     .expect("newly opened SerialConnection must have a writer");
                 let log_buffer_limit = self.saved_log_buffer_limit(cx);
+                let receive_while_paused = self.config_store.read(cx).config().receive_while_paused;
                 let Some(tab) = self.tab_mut(tab_id) else {
                     return;
                 };
@@ -1511,6 +1536,7 @@ impl SashaApp {
                 let generation = tab.session_service.attach_writer(writer);
                 tab.state = SessionState::new_real_session(config, true);
                 tab.state.set_log_buffer_limit(log_buffer_limit);
+                tab.state.set_receive_while_paused(receive_while_paused);
                 tab.sync_motion_and_selection_from_state();
                 tab.send_input = None;
                 tab._send_subscription = None;

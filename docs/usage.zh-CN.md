@@ -158,6 +158,7 @@ version = 1
 locale = "zh-CN"
 log_font_size = 14
 stream_output_scope = "future_only" # 或 "current_buffer_and_future"
+receive_while_paused = true
 theme = "dark"                # 内置 id 或 themes/ 中的文件名
 ```
 

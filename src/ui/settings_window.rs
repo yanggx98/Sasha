@@ -653,6 +653,16 @@ impl SettingsWindow {
         cx.notify();
     }
 
+    fn set_receive_while_paused(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let result = self.config_store.update(cx, |store, cx| {
+            let res = store.update(|cfg| cfg.receive_while_paused = enabled);
+            cx.notify();
+            res
+        });
+        self.save_error = result.err();
+        cx.notify();
+    }
+
     /// Status line, detail and action buttons for the About page's update area.
     fn render_update_status(&self, locale: Locale, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
@@ -1130,6 +1140,46 @@ impl SettingsWindow {
             )
             .into_any_element();
 
+        let receive_while_paused = self.config_store.read(cx).config().receive_while_paused;
+        let receive_while_paused_picker = h_flex()
+            .p_0p5()
+            .rounded(px(6.))
+            .bg(theme.bg_card)
+            .gap_0p5()
+            .children(
+                [(true, "settings.on"), (false, "settings.off")]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, (value, key))| {
+                        let selected = receive_while_paused == value;
+                        div()
+                            .id(ElementId::named_usize("settings-receive-while-paused", idx))
+                            .px_2p5()
+                            .py_1()
+                            .rounded(px(4.))
+                            .text_xs()
+                            .cursor_pointer()
+                            .when(selected, |this| {
+                                this.bg(theme.bg_toggle_active)
+                                    .text_color(theme.accent_blue_hover)
+                                    .font_weight(FontWeight::MEDIUM)
+                            })
+                            .when(!selected, |this| {
+                                this.text_color(theme.text_secondary)
+                                    .hover(|s| s.bg(theme.bg_hover).text_color(theme.text_primary))
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.set_receive_while_paused(value, cx);
+                                }),
+                            )
+                            .child(tr_shared(locale, key))
+                    }),
+            )
+            .into_any_element();
+
         let auto_check = self.config_store.read(cx).config().auto_check_updates;
         let auto_check_picker = h_flex()
             .p_0p5()
@@ -1229,6 +1279,11 @@ impl SettingsWindow {
                 tr_shared(locale, "settings.stream_scope_title"),
                 tr_shared(locale, "settings.stream_scope_desc"),
                 scope_picker,
+            ))
+            .child(self.render_setting_row(
+                tr_shared(locale, "settings.receive_while_paused_title"),
+                tr_shared(locale, "settings.receive_while_paused_desc"),
+                receive_while_paused_picker,
             ))
             .child(self.render_setting_row(
                 tr_shared(locale, "settings.auto_update_title"),
