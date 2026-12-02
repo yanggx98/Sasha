@@ -71,6 +71,23 @@ pub enum LogWrap {
     Anywhere,
 }
 
+/// Mouse-wheel scrolling feel for the log view.
+///
+/// An unrecognized value in `config.toml` falls back to [`LogScrollMode::Snappy`]
+/// instead of discarding the rest of the configuration.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogScrollMode {
+    /// Longer easing (~200ms): softer glide with noticeable inertia.
+    Smooth,
+    /// Direct scroll with no easing.
+    Instant,
+    /// Short critically-damped easing (~120ms): responsive and crisp.
+    #[default]
+    #[serde(other)]
+    Snappy,
+}
+
 /// Global application configuration persisted as `config.toml`.
 ///
 /// Session/tab states are intentionally excluded in this phase.
@@ -90,8 +107,13 @@ pub struct AppConfig {
     pub log_buffer_limit: u32,
     /// How log lines wider than the log area wrap.
     pub log_wrap: LogWrap,
+    /// Mouse-wheel scrolling feel for the log area.
+    pub log_scroll_mode: LogScrollMode,
     /// Applies when the next stream capture is attached to its session.
     pub stream_output_scope: StreamOutputScope,
+    /// Continue buffering incoming RX data while the receive display is paused.
+    #[serde(default = "default_receive_while_paused")]
+    pub receive_while_paused: bool,
     /// Persisted Lua script paths shown in the script panel.
     pub scripts: Vec<PathBuf>,
     /// Directory Lua `monitor.save` writes under; `None` means the script's own directory.
@@ -133,7 +155,9 @@ impl Default for AppConfig {
             log_font_size: DEFAULT_LOG_FONT_SIZE,
             log_buffer_limit: DEFAULT_LOG_BUFFER_LIMIT,
             log_wrap: LogWrap::default(),
+            log_scroll_mode: LogScrollMode::default(),
             stream_output_scope: StreamOutputScope::default(),
+            receive_while_paused: true,
             scripts: Vec::new(),
             script_output_dir: None,
             script_debug: false,
@@ -200,6 +224,10 @@ fn default_log_buffer_limit() -> u32 {
 }
 
 fn default_auto_check_updates() -> bool {
+    true
+}
+
+fn default_receive_while_paused() -> bool {
     true
 }
 
@@ -709,6 +737,54 @@ mod tests {
     }
 
     #[test]
+    fn log_scroll_mode_defaults_to_snappy_roundtrips_and_tolerates_unknown_values() {
+        let dir = TempDir::new("log-scroll-mode");
+        let path = dir.file(CONFIG_FILE_NAME);
+        fs::write(&path, "version = 1\nlocale = \"en-US\"\n").unwrap();
+        let mut store = ConfigStore::load_from_path(path.clone());
+        assert_eq!(store.config().log_scroll_mode, LogScrollMode::Snappy);
+
+        store
+            .update(|cfg| cfg.log_scroll_mode = LogScrollMode::Smooth)
+            .unwrap();
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains("log_scroll_mode = \"smooth\"")
+        );
+        assert_eq!(
+            ConfigStore::load_from_path(path.clone())
+                .config()
+                .log_scroll_mode,
+            LogScrollMode::Smooth
+        );
+
+        store
+            .update(|cfg| cfg.log_scroll_mode = LogScrollMode::Instant)
+            .unwrap();
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains("log_scroll_mode = \"instant\"")
+        );
+
+        fs::write(&path, "locale = \"en-US\"\nlog_scroll_mode = \"turbo\"\n").unwrap();
+        let tolerant = ConfigStore::load_from_path(path.clone());
+        assert_eq!(tolerant.config().log_scroll_mode, LogScrollMode::Snappy);
+        assert_eq!(tolerant.config().locale, Locale::EnUs);
+        assert!(tolerant.last_load_warning().is_none());
+
+        store
+            .update(|cfg| cfg.log_scroll_mode = LogScrollMode::Smooth)
+            .unwrap();
+        store.reset_to_default().unwrap();
+        assert_eq!(
+            ConfigStore::load_from_path(path).config().log_scroll_mode,
+            LogScrollMode::Snappy
+        );
+    }
+
+    #[test]
     fn script_debug_defaults_off_and_roundtrips() {
         let dir = TempDir::new("script-debug");
         let path = dir.file(CONFIG_FILE_NAME);
@@ -1060,6 +1136,24 @@ timer_interval_ms = 1
             !ConfigStore::load_from_path(path)
                 .config()
                 .auto_check_updates
+        );
+    }
+
+    #[test]
+    fn receive_while_paused_defaults_on_and_roundtrips() {
+        let dir = TempDir::new("receive-while-paused");
+        let path = dir.file(CONFIG_FILE_NAME);
+        fs::write(&path, "version = 1\n").unwrap();
+        let mut store = ConfigStore::load_from_path(path.clone());
+        assert!(store.config().receive_while_paused);
+
+        store
+            .update(|cfg| cfg.receive_while_paused = false)
+            .unwrap();
+        assert!(
+            !ConfigStore::load_from_path(path)
+                .config()
+                .receive_while_paused
         );
     }
 

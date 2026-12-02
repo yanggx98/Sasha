@@ -33,9 +33,9 @@ pub use session::{
 };
 #[allow(unused_imports)]
 pub use settings::{
-    AppConfig, ConfigStore, DEFAULT_LOG_BUFFER_LIMIT, LOG_BUFFER_LIMIT_PRESETS, LogWrap,
-    MAX_LOG_BUFFER_LIMIT, MIN_LOG_BUFFER_LIMIT, format_buffer_usage, format_log_buffer_limit,
-    parse_log_buffer_limit_for,
+    AppConfig, ConfigStore, DEFAULT_LOG_BUFFER_LIMIT, LOG_BUFFER_LIMIT_PRESETS, LogScrollMode,
+    LogWrap, MAX_LOG_BUFFER_LIMIT, MIN_LOG_BUFFER_LIMIT, format_buffer_usage,
+    format_log_buffer_limit, parse_log_buffer_limit_for,
 };
 pub use throughput::{
     SAMPLE_INTERVAL_MS, ThroughputHistory, ThroughputSample, ThroughputSpan, ThroughputSummary,

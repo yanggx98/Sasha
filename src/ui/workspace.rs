@@ -50,6 +50,7 @@ use crate::ui::filter_bar::{
     animate_content_corners, animate_frame_inset,
 };
 use crate::ui::log_pointer::LogSelectHandle;
+use crate::ui::log_scroll::LogScrollController;
 use crate::ui::log_view::{LogView, log_row_height_hint};
 use crate::ui::marker_editor::{
     MARKER_EDITOR_HEIGHT, MARKER_EDITOR_WIDTH, MarkerEditor, MarkerEditorState,
@@ -131,6 +132,10 @@ struct SessionTab {
     marker_pending_clear: bool,
     log_focus: FocusHandle,
     log_list_state: ListState,
+    log_scroll: LogScrollController,
+    /// True when auto-scroll was paused by manual scrolling/jumping rather than
+    /// the toolbar toggle, so scrolling back to the bottom restores it automatically.
+    auto_scroll_paused_by_scroll: bool,
     /// `(item count, font size)` last given a uniform row-height hint.
     row_hint_key: Option<(usize, u16)>,
     log_filter: LogFilterState,
@@ -183,11 +188,13 @@ impl SessionTab {
         locale: Locale,
         initial_scripts: Vec<PathBuf>,
         log_buffer_limit: usize,
+        receive_while_paused: bool,
         cx: &mut Context<SashaApp>,
     ) -> Self {
         let mut state =
             SessionState::new_real_session(crate::model::config::SerialConfig::default(), false);
         state.set_log_buffer_limit(log_buffer_limit);
+        state.set_receive_while_paused(receive_while_paused);
         let motion = UiMotionState::new(
             state.receive.hex_mode,
             state.receive.show_timestamp,
@@ -241,6 +248,8 @@ impl SessionTab {
             marker_pending_clear: false,
             log_focus: cx.focus_handle(),
             log_list_state: ListState::new(0, ListAlignment::Top, px(200.)),
+            log_scroll: LogScrollController::new(),
+            auto_scroll_paused_by_scroll: false,
             row_hint_key: None,
             log_filter: LogFilterState::default(),
             log_projection: LogProjection::default(),
@@ -420,21 +429,25 @@ impl SessionTab {
         let removed = change.removed;
         let content_changed = prefix != old_len || prefix != rows.len();
         if flags_changed {
+            self.log_scroll.cancel();
             self.log_list_state.reset(total_items);
         } else if content_changed || notice != self.last_notice {
             let start = prefix.min(self.log_list_state.item_count());
             self.log_list_state
                 .splice(start..self.log_list_state.item_count(), total_items - start);
         } else if self.log_list_state.item_count() != total_items {
+            self.log_scroll.cancel();
             self.log_list_state.reset(total_items);
         }
 
         self.ensure_log_row_height_hints(log_font_size);
 
         if self.state.receive.auto_scroll && content_changed {
+            self.log_scroll.cancel();
             self.log_list_state.scroll_to_end();
         } else if flags_changed || removed {
             if let Some(id) = anchor_id {
+                self.log_scroll.cancel();
                 let index = self
                     .log_projection
                     .rows
@@ -782,21 +795,35 @@ impl SashaApp {
             })
         })
         .detach();
-        let _config_subscription = cx.observe(&config_store, |_, _, cx| cx.notify());
+        let _config_subscription = cx.observe(&config_store, |app, store, cx| {
+            let receive_while_paused = store.read(cx).config().receive_while_paused;
+            for tab in &mut app.tabs {
+                tab.state.set_receive_while_paused(receive_while_paused);
+            }
+            cx.notify();
+        });
         let theme_manager = ThemeHandle::get(cx);
         let _theme_subscription = cx.observe(&theme_manager, |_, _, cx| cx.notify());
         let update_manager = UpdateHandle::get(cx);
         let _update_subscription = cx.observe(&update_manager, |_, _, cx| cx.notify());
         let initial_theme = theme_manager.read(cx).nano();
-        let (locale, initial_scripts, log_buffer_limit) = {
+        let (locale, initial_scripts, log_buffer_limit, receive_while_paused) = {
             let cfg = config_store.read(cx).config();
             (
                 cfg.locale,
                 cfg.scripts.clone(),
                 cfg.log_buffer_limit as usize,
+                cfg.receive_while_paused,
             )
         };
-        let initial_tab = SessionTab::new(1, locale, initial_scripts, log_buffer_limit, cx);
+        let initial_tab = SessionTab::new(
+            1,
+            locale,
+            initial_scripts,
+            log_buffer_limit,
+            receive_while_paused,
+            cx,
+        );
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -1003,15 +1030,23 @@ impl SashaApp {
         TextSelection::clear(window, cx);
         let id = self.next_tab_id;
         self.next_tab_id += 1;
-        let (locale, initial_scripts, log_buffer_limit) = {
+        let (locale, initial_scripts, log_buffer_limit, receive_while_paused) = {
             let cfg = self.config_store.read(cx).config();
             (
                 cfg.locale,
                 cfg.scripts.clone(),
                 cfg.log_buffer_limit as usize,
+                cfg.receive_while_paused,
             )
         };
-        let tab = SessionTab::new(id, locale, initial_scripts, log_buffer_limit, cx);
+        let tab = SessionTab::new(
+            id,
+            locale,
+            initial_scripts,
+            log_buffer_limit,
+            receive_while_paused,
+            cx,
+        );
         self.tabs.push(tab);
         self.active_tab_id = id;
         self.notify_throughput_window(true, cx);
@@ -1187,7 +1222,9 @@ impl SashaApp {
         if tab.state.receive.auto_scroll {
             tab.state.toggle_auto_scroll();
             tab.motion.rx_auto_scroll.set(tab.state.receive.auto_scroll);
+            tab.auto_scroll_paused_by_scroll = true;
         }
+        tab.log_scroll.cancel();
         tab.log_list_state.scroll_to_reveal_item(index);
         cx.notify();
     }
@@ -1504,6 +1541,7 @@ impl SashaApp {
                     .take_writer()
                     .expect("newly opened SerialConnection must have a writer");
                 let log_buffer_limit = self.saved_log_buffer_limit(cx);
+                let receive_while_paused = self.config_store.read(cx).config().receive_while_paused;
                 let Some(tab) = self.tab_mut(tab_id) else {
                     return;
                 };
@@ -1511,6 +1549,7 @@ impl SashaApp {
                 let generation = tab.session_service.attach_writer(writer);
                 tab.state = SessionState::new_real_session(config, true);
                 tab.state.set_log_buffer_limit(log_buffer_limit);
+                tab.state.set_receive_while_paused(receive_while_paused);
                 tab.sync_motion_and_selection_from_state();
                 tab.send_input = None;
                 tab._send_subscription = None;
@@ -2114,6 +2153,8 @@ impl SashaApp {
 
     pub fn toggle_receive_auto_scroll(&mut self, cx: &mut Context<Self>) {
         let tab = self.active_tab_mut();
+        tab.log_scroll.cancel();
+        tab.auto_scroll_paused_by_scroll = false;
         tab.state.toggle_auto_scroll();
         tab.motion.rx_auto_scroll.set(tab.state.receive.auto_scroll);
         if tab.state.receive.auto_scroll {
@@ -2127,12 +2168,26 @@ impl SashaApp {
         if tab.state.receive.auto_scroll {
             tab.state.toggle_auto_scroll();
             tab.motion.rx_auto_scroll.set(tab.state.receive.auto_scroll);
+            tab.auto_scroll_paused_by_scroll = true;
+            cx.notify();
+        }
+    }
+
+    pub fn resume_receive_auto_scroll_if_paused(&mut self, cx: &mut Context<Self>) {
+        let tab = self.active_tab_mut();
+        if !tab.state.receive.auto_scroll && tab.auto_scroll_paused_by_scroll {
+            tab.auto_scroll_paused_by_scroll = false;
+            tab.state.toggle_auto_scroll();
+            tab.motion.rx_auto_scroll.set(tab.state.receive.auto_scroll);
+            tab.log_list_state.scroll_to_end();
             cx.notify();
         }
     }
 
     pub fn clear_receive_logs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.active_tab_mut().state.clear_receive_logs();
+        let tab = self.active_tab_mut();
+        tab.log_scroll.cancel();
+        tab.state.clear_receive_logs();
         self.sync_log_selection(window, cx);
         cx.notify();
     }
@@ -2301,6 +2356,7 @@ impl SashaApp {
                         tab.recompute_log_search(false);
                         let line = tab.log_search.current().map(|m| m.log_index);
                         if let Some(idx) = line {
+                            tab.log_scroll.cancel();
                             tab.log_list_state.scroll_to_reveal_item(idx);
                         }
                         line
@@ -2420,6 +2476,7 @@ impl SashaApp {
             tab.log_search.prev().map(|m| m.log_index)
         };
         if let Some(log_index) = target {
+            tab.log_scroll.cancel();
             tab.log_list_state.scroll_to_reveal_item(log_index);
         }
         cx.notify();
@@ -3854,9 +3911,14 @@ impl Render for SashaApp {
                 .into_any_element();
         }
 
-        let (log_font_size, log_buffer_limit, log_wrap) = {
+        let (log_font_size, log_buffer_limit, log_wrap, log_scroll_mode) = {
             let cfg = self.config_store.read(cx).config();
-            (cfg.log_font_size, cfg.log_buffer_limit, cfg.log_wrap)
+            (
+                cfg.log_font_size,
+                cfg.log_buffer_limit,
+                cfg.log_wrap,
+                cfg.log_scroll_mode,
+            )
         };
         if std::mem::take(&mut self.active_tab_mut().pending_selection_reset) {
             // Before `observe_log_len`: the sync compares against the pre-clear length.
@@ -3912,6 +3974,7 @@ impl Render for SashaApp {
         let search_has_matches = !tab.log_search.matches.is_empty();
         let log_focus = tab.log_focus.clone();
         let log_list_state = tab.log_list_state.clone();
+        let log_scroll = tab.log_scroll.clone();
         let log_select = tab.log_select.clone();
         let logs = tab.log_projection.entries(&tab.state.logs);
         let receive_state = tab.state.receive.clone();
@@ -3952,6 +4015,11 @@ impl Render for SashaApp {
         let on_disable_auto_scroll = Rc::new(move |_: &mut Window, cx: &mut App| {
             let _ = weak_disable_auto_scroll
                 .update(cx, |this, cx| this.disable_receive_auto_scroll(cx));
+        });
+        let weak_resume_auto_scroll = cx.entity().downgrade();
+        let on_resume_auto_scroll = Rc::new(move |_: &mut Window, cx: &mut App| {
+            let _ = weak_resume_auto_scroll
+                .update(cx, |this, cx| this.resume_receive_auto_scroll_if_paused(cx));
         });
         let marker_items: Vec<MarkerPanelItem> = {
             let tab = self.active_tab();
@@ -4619,12 +4687,15 @@ impl Render for SashaApp {
                                                         log_font_size,
                                                         log_focus,
                                                         log_list_state,
+                                                        log_scroll,
+                                                        log_scroll_mode,
                                                         search_matches,
                                                         active_search_match,
                                                         markers,
                                                         on_mark,
                                                         on_jump,
                                                         on_disable_auto_scroll,
+                                                        on_resume_auto_scroll,
                                                         log_select,
                                                         log_wrap,
                                                     ))
