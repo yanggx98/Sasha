@@ -3,7 +3,8 @@ use std::rc::Rc;
 
 use gpui_kit::*;
 
-use crate::model::MarkerColor;
+use crate::model::{LogScrollMode, MarkerColor};
+use crate::ui::log_scroll::{AutoScrollCallback, BOTTOM_EPSILON, LogScrollController};
 use crate::ui::marker_editor::marker_color_hsla;
 use crate::ui::theme::NanoTheme;
 
@@ -22,14 +23,11 @@ const MARKER_BAR_HEIGHT: Pixels = px(3.);
 /// Vertical hit radius around a marker center when clicking to jump.
 const MARKER_HIT_HALF_HEIGHT: Pixels = px(4.);
 
-/// Tolerance in pixels for considering the scroll position to be at the bottom.
-const BOTTOM_EPSILON: Pixels = px(1.);
-
 /// Called with a log entry id when a minimap marker is clicked.
 pub type JumpCallback = Rc<dyn Fn(u64, &mut Window, &mut App)>;
 
 /// Called when manual minimap interaction moves the viewport away from the bottom.
-pub type DisableAutoScrollCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+pub type DisableAutoScrollCallback = AutoScrollCallback;
 
 /// A visible marker projected onto the minimap's vertical axis.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -145,18 +143,25 @@ pub struct LogMinimap {
     list_state: ListState,
     markers: Rc<Vec<MinimapMarker>>,
     line_height: Pixels,
+    scroll_controller: LogScrollController,
+    scroll_mode: LogScrollMode,
     on_jump: JumpCallback,
     on_disable_auto_scroll: DisableAutoScrollCallback,
+    on_resume_auto_scroll: AutoScrollCallback,
 }
 
 impl LogMinimap {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         theme: NanoTheme,
         list_state: ListState,
         markers: Vec<MinimapMarker>,
         line_height: Pixels,
+        scroll_controller: LogScrollController,
+        scroll_mode: LogScrollMode,
         on_jump: JumpCallback,
         on_disable_auto_scroll: DisableAutoScrollCallback,
+        on_resume_auto_scroll: AutoScrollCallback,
     ) -> Self {
         Self {
             id: ElementId::Name("log-minimap".into()),
@@ -164,8 +169,11 @@ impl LogMinimap {
             list_state,
             markers: Rc::new(markers),
             line_height,
+            scroll_controller,
+            scroll_mode,
             on_jump,
             on_disable_auto_scroll,
+            on_resume_auto_scroll,
         }
     }
 
@@ -182,6 +190,7 @@ impl LogMinimap {
         target_scroll_pos: Pixels,
         max_scroll_y: Pixels,
         on_disable_auto_scroll: &DisableAutoScrollCallback,
+        on_resume_auto_scroll: &AutoScrollCallback,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -189,6 +198,8 @@ impl LogMinimap {
         list_state.set_offset_from_scrollbar(point(px(0.), -clamped));
         if clamped < max_scroll_y - BOTTOM_EPSILON {
             on_disable_auto_scroll(window, cx);
+        } else {
+            on_resume_auto_scroll(window, cx);
         }
         window.refresh();
     }
@@ -339,9 +350,11 @@ impl Element for LogMinimap {
         {
             let interaction = interaction.clone();
             let list_state = self.list_state.clone();
+            let scroll_controller = self.scroll_controller.clone();
             let markers = self.markers.clone();
             let on_jump = self.on_jump.clone();
             let on_disable_auto_scroll = self.on_disable_auto_scroll.clone();
+            let on_resume_auto_scroll = self.on_resume_auto_scroll.clone();
             let hitbox = hitbox.clone();
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
@@ -350,6 +363,7 @@ impl Element for LogMinimap {
                 if !hitbox.is_hovered(window) {
                     return;
                 }
+                scroll_controller.cancel();
                 let local_y = event.position.y - bounds.top();
                 if let Some(entry_id) = hit_test_marker(&markers, bounds.size.height, local_y) {
                     cx.stop_propagation();
@@ -372,6 +386,7 @@ impl Element for LogMinimap {
                         target_pos,
                         m.max_scroll_y,
                         &on_disable_auto_scroll,
+                        &on_resume_auto_scroll,
                         window,
                         cx,
                     );
@@ -386,6 +401,7 @@ impl Element for LogMinimap {
             let list_state = self.list_state.clone();
             let markers = self.markers.clone();
             let on_disable_auto_scroll = self.on_disable_auto_scroll.clone();
+            let on_resume_auto_scroll = self.on_resume_auto_scroll.clone();
             let hitbox = hitbox.clone();
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble {
@@ -406,6 +422,7 @@ impl Element for LogMinimap {
                             target_pos,
                             m.max_scroll_y,
                             &on_disable_auto_scroll,
+                            &on_resume_auto_scroll,
                             window,
                             cx,
                         );
@@ -452,36 +469,31 @@ impl Element for LogMinimap {
             });
         }
 
-        // Scroll wheel over the minimap forwards directly to the log list.
+        // Scroll wheel over the minimap shares the log view's smooth scroll controller.
         {
             let list_state = self.list_state.clone();
             let line_height = self.line_height;
+            let scroll_controller = self.scroll_controller.clone();
+            let scroll_mode = self.scroll_mode;
             let on_disable_auto_scroll = self.on_disable_auto_scroll.clone();
+            let on_resume_auto_scroll = self.on_resume_auto_scroll.clone();
             let hitbox = hitbox.clone();
             window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-                if phase != DispatchPhase::Bubble || !hitbox.is_hovered(window) {
+                if phase != DispatchPhase::Bubble || !hitbox.should_handle_scroll(window) {
                     return;
                 }
-                let max_scroll_y = list_state.max_offset_for_scrollbar().y.max(px(0.));
-                if max_scroll_y <= px(0.) {
-                    return;
-                }
-                let delta_y = event.delta.pixel_delta(line_height).y;
-                if delta_y == px(0.) {
-                    return;
-                }
-                let current_pos =
-                    (-list_state.scroll_px_offset_for_scrollbar().y).clamp(px(0.), max_scroll_y);
-                let next_pos = (current_pos - delta_y).clamp(px(0.), max_scroll_y);
-                cx.stop_propagation();
-                Self::apply_scroll_pos(
+                if scroll_controller.handle_scroll_event(
+                    event,
+                    line_height,
+                    scroll_mode,
                     &list_state,
-                    next_pos,
-                    max_scroll_y,
                     &on_disable_auto_scroll,
+                    &on_resume_auto_scroll,
                     window,
                     cx,
-                );
+                ) {
+                    cx.stop_propagation();
+                }
             });
         }
     }
@@ -604,6 +616,11 @@ mod tests {
         let cb: super::DisableAutoScrollCallback = Rc::new(move |_, _| {
             disabled_cb.set(true);
         });
+        let resumed = Rc::new(Cell::new(false));
+        let resumed_cb = resumed.clone();
+        let resume_cb: super::AutoScrollCallback = Rc::new(move |_, _| {
+            resumed_cb.set(true);
+        });
 
         // Simulate dragging to the top.
         let top_pos = metrics_bottom.scroll_pos_for_drag(px(0.), px(0.));
@@ -613,6 +630,7 @@ mod tests {
                 top_pos,
                 metrics_bottom.max_scroll_y,
                 &cb,
+                &resume_cb,
                 window,
                 cx,
             );
@@ -622,6 +640,7 @@ mod tests {
             disabled.get(),
             "scrolling away from bottom disables auto-scroll"
         );
+        assert!(!resumed.get());
 
         // Simulate dragging back to the bottom.
         disabled.set(false);
@@ -632,10 +651,15 @@ mod tests {
                 bottom_pos,
                 metrics_bottom.max_scroll_y,
                 &cb,
+                &resume_cb,
                 window,
                 cx,
             );
         });
+        assert!(
+            resumed.get(),
+            "dragging back to bottom notifies auto-scroll resume"
+        );
         assert!(
             list_state.logical_scroll_top().item_ix > 30,
             "dragging to bottom should reach the end of the list"

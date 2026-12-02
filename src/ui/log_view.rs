@@ -6,14 +6,15 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::i18n::{Locale, tr_shared};
-use crate::model::LogWrap;
 use crate::model::ansi::{AnsiColor, AnsiStyle, indexed_rgb};
 use crate::model::{
     LogDirection, LogEntry, LogMarkers, MarkerColor, ReceiveViewState, SearchMatch,
     minimap_fraction, selectable_log_line, visible_marker_positions,
 };
+use crate::model::{LogScrollMode, LogWrap};
 use crate::ui::log_minimap::{DisableAutoScrollCallback, JumpCallback, LogMinimap, MinimapMarker};
 use crate::ui::log_pointer::{LogSelectHandle, RowGeom, log_pointer_layer};
+use crate::ui::log_scroll::{AutoScrollCallback, LogScrollController, log_scroll_layer};
 use crate::ui::marker_editor::marker_color_hsla;
 use crate::ui::theme::NanoTheme;
 use crate::ui::theme_store::search_highlight_colors;
@@ -33,12 +34,15 @@ pub struct LogView {
     log_font_size: u16,
     focus: FocusHandle,
     list_state: ListState,
+    scroll_controller: LogScrollController,
+    scroll_mode: LogScrollMode,
     search_matches: Rc<Vec<SearchMatch>>,
     active_match: Option<usize>,
     markers: Rc<LogMarkers>,
     on_mark: MarkCallback,
     on_jump: JumpCallback,
     on_disable_auto_scroll: DisableAutoScrollCallback,
+    on_resume_auto_scroll: AutoScrollCallback,
     select: LogSelectHandle,
     wrap: LogWrap,
 }
@@ -54,12 +58,15 @@ impl LogView {
         log_font_size: u16,
         focus: FocusHandle,
         list_state: ListState,
+        scroll_controller: LogScrollController,
+        scroll_mode: LogScrollMode,
         search_matches: Rc<Vec<SearchMatch>>,
         active_match: Option<usize>,
         markers: Rc<LogMarkers>,
         on_mark: MarkCallback,
         on_jump: JumpCallback,
         on_disable_auto_scroll: DisableAutoScrollCallback,
+        on_resume_auto_scroll: AutoScrollCallback,
         select: LogSelectHandle,
         wrap: LogWrap,
     ) -> Self {
@@ -72,12 +79,15 @@ impl LogView {
             log_font_size,
             focus,
             list_state,
+            scroll_controller,
+            scroll_mode,
             search_matches,
             active_match,
             markers,
             on_mark,
             on_jump,
             on_disable_auto_scroll,
+            on_resume_auto_scroll,
             select,
             wrap,
         }
@@ -117,6 +127,15 @@ impl RenderOnce for LogView {
             .collect();
         let select = self.select;
         let break_anywhere = self.wrap == LogWrap::Anywhere;
+        let line_height = log_row_height_hint(log_font_size);
+        let scroll_layer = log_scroll_layer(
+            self.scroll_controller.clone(),
+            list_state.clone(),
+            line_height,
+            self.scroll_mode,
+            self.on_disable_auto_scroll.clone(),
+            self.on_resume_auto_scroll.clone(),
+        );
         let pointer_layer = log_pointer_layer(
             select.clone(),
             list_state.clone(),
@@ -128,9 +147,12 @@ impl RenderOnce for LogView {
             theme,
             list_state.clone(),
             minimap_markers,
-            log_row_height_hint(log_font_size),
+            line_height,
+            self.scroll_controller,
+            self.scroll_mode,
             self.on_jump,
             self.on_disable_auto_scroll,
+            self.on_resume_auto_scroll,
         );
 
         h_flex()
@@ -270,6 +292,9 @@ impl RenderOnce for LogView {
                         })
                         .size_full(),
                     )
+                    // Above the list so wheel events go through the smooth scroll controller
+                    // before GPUI's built-in list wheel handler.
+                    .child(scroll_layer)
                     // Above the rows so it sees every press, but it never intercepts input.
                     .child(pointer_layer),
             )
@@ -602,16 +627,18 @@ mod tests {
     use gpui::prelude::*;
     use gpui::{
         App, FocusHandle, ListAlignment, ListState, Modifiers, MouseButton, Pixels, Point, Render,
-        SharedString, StyledText, TestAppContext, TextLayout, VisualTestContext, Window, div, list,
-        point, px, size,
+        ScrollDelta, ScrollEvent, SharedString, StyledText, TestAppContext, TextLayout,
+        VisualTestContext, Window, div, list, point, px, size,
     };
 
     use super::{LogView, log_row_height_hint, soft_wrap_start};
     use crate::i18n::Locale;
     use crate::model::{
-        LogDirection, LogEntry, LogMarkers, LogWrap, ReceiveViewState, selectable_log_line,
+        LogDirection, LogEntry, LogMarkers, LogScrollMode, LogWrap, ReceiveViewState,
+        selectable_log_line,
     };
     use crate::ui::log_pointer::LogSelectHandle;
+    use crate::ui::log_scroll::LogScrollController;
     use crate::ui::theme::NanoTheme;
 
     #[test]
@@ -711,11 +738,14 @@ mod tests {
             14,
             focus,
             list_state.clone(),
+            LogScrollController::new(),
+            LogScrollMode::Instant,
             Rc::new(Vec::new()),
             None,
             Rc::new(LogMarkers::default()),
             Rc::new(|_: u64, _: Point<Pixels>, _: &mut Window, _: &mut App| {}),
             Rc::new(|_: u64, _: &mut Window, _: &mut App| {}),
+            Rc::new(|_: &mut Window, _: &mut App| {}),
             Rc::new(|_: &mut Window, _: &mut App| {}),
             select.clone(),
             LogWrap::Anywhere,
@@ -980,6 +1010,134 @@ mod tests {
         assert!(
             anywhere.position_for_index(last).unwrap().y > top,
             "and it still wraps once the line is full"
+        );
+    }
+
+    #[gpui::test]
+    fn wheel_up_pauses_auto_scroll_and_wheel_down_to_bottom_resumes(cx: &mut TestAppContext) {
+        use std::cell::Cell;
+
+        let logs = numbered_logs(120);
+        let list_state = ListState::new(logs.len(), ListAlignment::Top, px(200.))
+            .with_uniform_item_height(log_row_height_hint(14));
+        let scroll_controller = LogScrollController::new();
+        let paused = Rc::new(Cell::new(false));
+        let resumed = Rc::new(Cell::new(false));
+
+        struct WheelHarness {
+            logs: Vec<LogEntry>,
+            select: LogSelectHandle,
+            list_state: ListState,
+            scroll_controller: LogScrollController,
+            focus: FocusHandle,
+            paused: Rc<Cell<bool>>,
+            resumed: Rc<Cell<bool>>,
+        }
+
+        impl Render for WheelHarness {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let paused = self.paused.clone();
+                let resumed = self.resumed.clone();
+                div().flex().flex_col().size_full().child(LogView::new(
+                    NanoTheme::default(),
+                    Locale::EnUs,
+                    self.logs.clone(),
+                    ReceiveViewState::default(),
+                    SharedString::default(),
+                    14,
+                    self.focus.clone(),
+                    self.list_state.clone(),
+                    self.scroll_controller.clone(),
+                    LogScrollMode::Instant,
+                    Rc::new(Vec::new()),
+                    None,
+                    Rc::new(LogMarkers::default()),
+                    Rc::new(|_: u64, _: Point<Pixels>, _: &mut Window, _: &mut App| {}),
+                    Rc::new(|_: u64, _: &mut Window, _: &mut App| {}),
+                    Rc::new(move |_: &mut Window, _: &mut App| paused.set(true)),
+                    Rc::new(move |_: &mut Window, _: &mut App| resumed.set(true)),
+                    self.select.clone(),
+                    LogWrap::Anywhere,
+                ))
+            }
+        }
+
+        let cx = cx.add_empty_window();
+        let view = cx.new(|cx| WheelHarness {
+            logs,
+            select: LogSelectHandle::default(),
+            list_state: list_state.clone(),
+            scroll_controller: scroll_controller.clone(),
+            focus: cx.focus_handle(),
+            paused: paused.clone(),
+            resumed: resumed.clone(),
+        });
+
+        list_state.scroll_to_end();
+        cx.draw(point(px(0.), px(0.)), size(px(400.), px(200.)), |_, _| {
+            view.clone().into_any_element()
+        });
+        let _ = list_state
+            .clone()
+            .with_uniform_item_height(log_row_height_hint(14));
+        cx.draw(point(px(0.), px(0.)), size(px(400.), px(200.)), |_, _| {
+            view.clone().into_any_element()
+        });
+
+        // Wheel up far enough from the bottom should pause auto-scroll and move upward.
+        let top_before = list_state.logical_scroll_top();
+        cx.simulate_event(ScrollEvent {
+            position: point(px(150.), px(100.)),
+            delta: ScrollDelta::Lines(point(0.0, 20.0)),
+            ..Default::default()
+        });
+        assert!(
+            paused.get(),
+            "scrolling up over LogView must pause auto-scroll"
+        );
+        let after_up = list_state.logical_scroll_top();
+        assert!(
+            after_up.item_ix < top_before.item_ix,
+            "scrolling up must move toward earlier rows"
+        );
+
+        // A small wheel down (not reaching the bottom) must NOT snap to bottom or resume.
+        cx.draw(point(px(0.), px(0.)), size(px(400.), px(200.)), |_, _| {
+            view.clone().into_any_element()
+        });
+        resumed.set(false);
+        cx.simulate_event(ScrollEvent {
+            position: point(px(150.), px(100.)),
+            delta: ScrollDelta::Lines(point(0.0, -3.0)),
+            ..Default::default()
+        });
+        let after_small_down = list_state.logical_scroll_top();
+        assert!(
+            after_small_down.item_ix > after_up.item_ix
+                && after_small_down.item_ix < top_before.item_ix,
+            "small wheel down should advance smoothly without snapping to the bottom (after_up={after_up:?}, after_small_down={after_small_down:?}, top_before={top_before:?})"
+        );
+        assert!(
+            !resumed.get(),
+            "scrolling partway down must not resume auto-scroll"
+        );
+
+        // Wheel down back to the bottom should trigger resume.
+        cx.draw(point(px(0.), px(0.)), size(px(400.), px(200.)), |_, _| {
+            view.clone().into_any_element()
+        });
+        resumed.set(false);
+        cx.simulate_event(ScrollEvent {
+            position: point(px(150.), px(100.)),
+            delta: ScrollDelta::Lines(point(0.0, -40.0)),
+            ..Default::default()
+        });
+        assert!(
+            resumed.get(),
+            "scrolling back to the bottom must trigger auto-scroll resume (top={:?}, max={:?}, offset={:?})",
+            list_state.logical_scroll_top(),
+            list_state.max_offset_for_scrollbar(),
+            list_state.scroll_px_offset_for_scrollbar(),
         );
     }
 }
