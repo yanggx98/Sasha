@@ -176,6 +176,7 @@ theme = "dark"                # 内置 id 或 themes/ 中的文件名
 | 下一个会话 | `Ctrl+Tab` | 整个键 |
 | 上一个会话 | `Ctrl+Shift+Tab` | 整个键 |
 | 打开日志搜索 | `Ctrl+F` | 整个键 |
+| 暂停 / 恢复接收显示 | `Ctrl+Space` | 整个键 |
 | 跳转到第 1–9 个会话 | `Ctrl+1` … `Ctrl+9` | 仅修饰键 |
 | 发送第 1–9 条快捷命令 | `Alt+1` … `Alt+9` | 仅修饰键 |
 
@@ -192,6 +193,7 @@ close_session = "ctrl-w"
 next_session = "ctrl-tab"
 prev_session = "ctrl-shift-tab"
 search = "ctrl-f"
+pause_receive = "ctrl-space"
 jump_session = "ctrl"
 quick_send = "ctrl-alt"
 ```

@@ -36,6 +36,7 @@ fn shortcut_button_id(action: ShortcutAction, kind: &str) -> &'static str {
         ("change", ShortcutAction::NextSession) => "shortcut-change-next-session",
         ("change", ShortcutAction::PrevSession) => "shortcut-change-prev-session",
         ("change", ShortcutAction::Search) => "shortcut-change-search",
+        ("change", ShortcutAction::PauseReceive) => "shortcut-change-pause-receive",
         ("change", ShortcutAction::JumpSession) => "shortcut-change-jump-session",
         ("change", ShortcutAction::QuickSend) => "shortcut-change-quick-send",
         (_, ShortcutAction::NewSession) => "shortcut-reset-new-session",
@@ -43,6 +44,7 @@ fn shortcut_button_id(action: ShortcutAction, kind: &str) -> &'static str {
         (_, ShortcutAction::NextSession) => "shortcut-reset-next-session",
         (_, ShortcutAction::PrevSession) => "shortcut-reset-prev-session",
         (_, ShortcutAction::Search) => "shortcut-reset-search",
+        (_, ShortcutAction::PauseReceive) => "shortcut-reset-pause-receive",
         (_, ShortcutAction::JumpSession) => "shortcut-reset-jump-session",
         (_, ShortcutAction::QuickSend) => "shortcut-reset-quick-send",
     }
@@ -232,6 +234,7 @@ impl SettingsWindow {
                 ShortcutAction::NextSession => "shortcuts.next_session",
                 ShortcutAction::PrevSession => "shortcuts.prev_session",
                 ShortcutAction::Search => "shortcuts.search",
+                ShortcutAction::PauseReceive => "shortcuts.pause_receive",
                 ShortcutAction::JumpSession => "shortcuts.jump_session",
                 ShortcutAction::QuickSend => "shortcuts.quick_send",
             },

@@ -229,6 +229,7 @@ every row. Changes apply immediately and are saved in `config.toml`.
 | Next session | `Ctrl+Tab` | The whole key |
 | Previous session | `Ctrl+Shift+Tab` | The whole key |
 | Open log search | `Ctrl+F` | The whole key |
+| Pause / resume receive display | `Ctrl+Space` | The whole key |
 | Jump to session 1–9 | `Ctrl+1` … `Ctrl+9` | The modifier keys only |
 | Send quick command 1–9 | `Alt+1` … `Alt+9` | The modifier keys only |
 
@@ -248,6 +249,7 @@ close_session = "ctrl-w"
 next_session = "ctrl-tab"
 prev_session = "ctrl-shift-tab"
 search = "ctrl-f"
+pause_receive = "ctrl-space"
 jump_session = "ctrl"
 quick_send = "ctrl-alt"
 ```

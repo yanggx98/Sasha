@@ -4246,12 +4246,14 @@ impl Render for SashaApp {
         };
 
         let quick_search_input = self.ensure_quick_search_input(active_id, window, cx);
-        let search_keys = self
-            .config_store
-            .read(cx)
-            .config()
-            .shortcuts
-            .display(ShortcutAction::Search);
+        let (search_keys, pause_keys) = {
+            let store = self.config_store.read(cx);
+            let shortcuts = &store.config().shortcuts;
+            (
+                shortcuts.display(ShortcutAction::Search),
+                shortcuts.display(ShortcutAction::PauseReceive),
+            )
+        };
         let (quick_commands, skipped_count, quick_send_mods) = {
             let store = self.config_store.read(cx);
             (
@@ -4575,6 +4577,15 @@ impl Render for SashaApp {
                     return;
                 }
 
+                if matches!(
+                    this.shortcut_for(event, cx),
+                    Some((ShortcutAction::PauseReceive, _))
+                ) {
+                    this.toggle_receive_pause(cx);
+                    cx.stop_propagation();
+                    return;
+                }
+
                 if event.keystroke.key.eq_ignore_ascii_case("f3")
                     && this.active_tab().log_search.open
                 {
@@ -4765,6 +4776,7 @@ impl Render for SashaApp {
                                                     on_tx_line_ending,
                                                 )
                                                 .copy_all(log_copied, on_rx_copy)
+                                                .pause_shortcut(pause_keys.clone())
                                                 .search_shortcut(search_keys.clone())
                                                 .send_collapse(
                                                     send_collapsed,
