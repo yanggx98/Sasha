@@ -50,7 +50,7 @@ use crate::ui::filter_bar::{
     animate_content_corners, animate_frame_inset,
 };
 use crate::ui::log_pointer::LogSelectHandle;
-use crate::ui::log_scroll::LogScrollController;
+use crate::ui::log_scroll::{LogScrollController, is_at_bottom};
 use crate::ui::log_view::{LogView, log_row_height_hint};
 use crate::ui::marker_editor::{
     MARKER_EDITOR_HEIGHT, MARKER_EDITOR_WIDTH, MarkerEditor, MarkerEditorState,
@@ -136,6 +136,12 @@ struct SessionTab {
     /// True when auto-scroll was paused by manual scrolling/jumping rather than
     /// the toolbar toggle, so scrolling back to the bottom restores it automatically.
     auto_scroll_paused_by_scroll: bool,
+    /// True after toggling Auto-Scroll ON via the toolbar until `sync_log_list_state`
+    /// executes the distance-aware return to bottom with `window`.
+    pending_auto_scroll_return: bool,
+    /// Forces the next auto-scroll sync to snap straight to the bottom (used after
+    /// tab switches, session resets, and log clears).
+    snap_auto_scroll_once: bool,
     /// `(item count, font size)` last given a uniform row-height hint.
     row_hint_key: Option<(usize, u16)>,
     log_filter: LogFilterState,
@@ -250,6 +256,8 @@ impl SessionTab {
             log_list_state: ListState::new(0, ListAlignment::Top, px(200.)),
             log_scroll: LogScrollController::new(),
             auto_scroll_paused_by_scroll: false,
+            pending_auto_scroll_return: false,
+            snap_auto_scroll_once: false,
             row_hint_key: None,
             log_filter: LogFilterState::default(),
             log_projection: LogProjection::default(),
@@ -313,6 +321,9 @@ impl SessionTab {
             self.state.send.line_ending.is_active(),
             self.state.connection.is_connected(),
         );
+        self.log_scroll.cancel();
+        self.pending_auto_scroll_return = false;
+        self.snap_auto_scroll_once = true;
         self.log_projection = LogProjection::default();
         self.last_notice = false;
         self.log_list_state.reset(0);
@@ -385,7 +396,13 @@ impl SessionTab {
         }
     }
 
-    fn sync_log_list_state(&mut self, log_font_size: u16, log_wrap: crate::model::LogWrap) {
+    fn sync_log_list_state(
+        &mut self,
+        log_font_size: u16,
+        log_wrap: crate::model::LogWrap,
+        auto_scroll_mode: crate::model::LogScrollMode,
+        window: &mut Window,
+    ) {
         // Markers die with the entries the buffer limit evicted.
         self.state
             .markers
@@ -442,9 +459,57 @@ impl SessionTab {
 
         self.ensure_log_row_height_hints(log_font_size);
 
-        if self.state.receive.auto_scroll && content_changed {
-            self.log_scroll.cancel();
-            self.log_list_state.scroll_to_end();
+        let snap_once = std::mem::take(&mut self.snap_auto_scroll_once);
+        let pending_return = std::mem::take(&mut self.pending_auto_scroll_return);
+
+        if self.state.receive.auto_scroll {
+            if flags_changed || snap_once {
+                if content_changed
+                    || flags_changed
+                    || pending_return
+                    || !is_at_bottom(&self.log_list_state)
+                {
+                    self.log_scroll.cancel();
+                    self.log_list_state.scroll_to_end();
+                }
+            } else {
+                let mut evicted_anchor = false;
+                if removed {
+                    if let Some(id) = anchor_id {
+                        if self
+                            .log_projection
+                            .rows
+                            .first()
+                            .is_none_or(|first| id < first.id)
+                        {
+                            evicted_anchor = true;
+                        } else {
+                            let index = self
+                                .log_projection
+                                .rows
+                                .partition_point(|row| row.id < id)
+                                .min(self.log_projection.rows.len().saturating_sub(1));
+                            self.log_list_state.scroll_to(ListOffset {
+                                item_ix: index,
+                                ..old_offset
+                            });
+                        }
+                    }
+                }
+                if evicted_anchor {
+                    self.log_scroll.cancel();
+                    self.log_list_state.scroll_to_end();
+                } else if pending_return {
+                    self.log_scroll.return_to_bottom(
+                        &self.log_list_state,
+                        auto_scroll_mode,
+                        window,
+                    );
+                } else if content_changed {
+                    self.log_scroll
+                        .follow_tail(&self.log_list_state, auto_scroll_mode, window);
+                }
+            }
         } else if flags_changed || removed {
             if let Some(id) = anchor_id {
                 self.log_scroll.cancel();
@@ -1018,9 +1083,11 @@ impl SashaApp {
         if self.active_tab_id == tab_id || !self.tabs.iter().any(|t| t.id == tab_id) {
             return;
         }
+        self.active_tab_mut().log_scroll.cancel();
         self.dismiss_picker_state();
         TextSelection::clear(window, cx);
         self.active_tab_id = tab_id;
+        self.active_tab_mut().snap_auto_scroll_once = true;
         self.notify_throughput_window(true, cx);
         cx.notify();
     }
@@ -2157,14 +2224,14 @@ impl SashaApp {
         tab.auto_scroll_paused_by_scroll = false;
         tab.state.toggle_auto_scroll();
         tab.motion.rx_auto_scroll.set(tab.state.receive.auto_scroll);
-        if tab.state.receive.auto_scroll {
-            tab.log_list_state.scroll_to_end();
-        }
+        tab.pending_auto_scroll_return = tab.state.receive.auto_scroll;
         cx.notify();
     }
 
     pub fn disable_receive_auto_scroll(&mut self, cx: &mut Context<Self>) {
         let tab = self.active_tab_mut();
+        tab.log_scroll.cancel_tail_follow();
+        tab.pending_auto_scroll_return = false;
         if tab.state.receive.auto_scroll {
             tab.state.toggle_auto_scroll();
             tab.motion.rx_auto_scroll.set(tab.state.receive.auto_scroll);
@@ -2177,6 +2244,7 @@ impl SashaApp {
         let tab = self.active_tab_mut();
         if !tab.state.receive.auto_scroll && tab.auto_scroll_paused_by_scroll {
             tab.auto_scroll_paused_by_scroll = false;
+            tab.pending_auto_scroll_return = false;
             tab.state.toggle_auto_scroll();
             tab.motion.rx_auto_scroll.set(tab.state.receive.auto_scroll);
             tab.log_list_state.scroll_to_end();
@@ -2187,6 +2255,8 @@ impl SashaApp {
     pub fn clear_receive_logs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = self.active_tab_mut();
         tab.log_scroll.cancel();
+        tab.pending_auto_scroll_return = false;
+        tab.snap_auto_scroll_once = true;
         tab.state.clear_receive_logs();
         self.sync_log_selection(window, cx);
         cx.notify();
@@ -3911,13 +3981,14 @@ impl Render for SashaApp {
                 .into_any_element();
         }
 
-        let (log_font_size, log_buffer_limit, log_wrap, log_scroll_mode) = {
+        let (log_font_size, log_buffer_limit, log_wrap, log_scroll_mode, log_auto_scroll_mode) = {
             let cfg = self.config_store.read(cx).config();
             (
                 cfg.log_font_size,
                 cfg.log_buffer_limit,
                 cfg.log_wrap,
                 cfg.log_scroll_mode,
+                cfg.log_auto_scroll_mode,
             )
         };
         if std::mem::take(&mut self.active_tab_mut().pending_selection_reset) {
@@ -3928,7 +3999,7 @@ impl Render for SashaApp {
             let tab = self.active_tab_mut();
             let log_len = tab.state.logs.len();
             tab.log_selection.observe_log_len(log_len);
-            tab.sync_log_list_state(log_font_size, log_wrap);
+            tab.sync_log_list_state(log_font_size, log_wrap, log_auto_scroll_mode, window);
         }
         let filter_on = self.active_tab().log_filter.is_active();
         let (frame_mounted, frame_transition) = self.frame_state(active_id, filter_on, cx);

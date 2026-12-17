@@ -109,6 +109,8 @@ pub struct AppConfig {
     pub log_wrap: LogWrap,
     /// Mouse-wheel scrolling feel for the log area.
     pub log_scroll_mode: LogScrollMode,
+    /// Auto-scroll feel when following new incoming messages in an overflowing log area.
+    pub log_auto_scroll_mode: LogScrollMode,
     /// Applies when the next stream capture is attached to its session.
     pub stream_output_scope: StreamOutputScope,
     /// Continue buffering incoming RX data while the receive display is paused.
@@ -156,6 +158,7 @@ impl Default for AppConfig {
             log_buffer_limit: DEFAULT_LOG_BUFFER_LIMIT,
             log_wrap: LogWrap::default(),
             log_scroll_mode: LogScrollMode::default(),
+            log_auto_scroll_mode: LogScrollMode::default(),
             stream_output_scope: StreamOutputScope::default(),
             receive_while_paused: true,
             scripts: Vec::new(),
@@ -780,6 +783,63 @@ mod tests {
         store.reset_to_default().unwrap();
         assert_eq!(
             ConfigStore::load_from_path(path).config().log_scroll_mode,
+            LogScrollMode::Snappy
+        );
+    }
+
+    #[test]
+    fn log_auto_scroll_mode_defaults_to_snappy_roundtrips_and_tolerates_unknown_values() {
+        let dir = TempDir::new("log-auto-scroll-mode");
+        let path = dir.file(CONFIG_FILE_NAME);
+        fs::write(&path, "version = 1\nlocale = \"en-US\"\n").unwrap();
+        let mut store = ConfigStore::load_from_path(path.clone());
+        assert_eq!(store.config().log_auto_scroll_mode, LogScrollMode::Snappy);
+
+        store
+            .update(|cfg| cfg.log_auto_scroll_mode = LogScrollMode::Smooth)
+            .unwrap();
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains("log_auto_scroll_mode = \"smooth\"")
+        );
+        assert_eq!(
+            ConfigStore::load_from_path(path.clone())
+                .config()
+                .log_auto_scroll_mode,
+            LogScrollMode::Smooth
+        );
+
+        store
+            .update(|cfg| cfg.log_auto_scroll_mode = LogScrollMode::Instant)
+            .unwrap();
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains("log_auto_scroll_mode = \"instant\"")
+        );
+
+        fs::write(
+            &path,
+            "locale = \"en-US\"\nlog_auto_scroll_mode = \"turbo\"\n",
+        )
+        .unwrap();
+        let tolerant = ConfigStore::load_from_path(path.clone());
+        assert_eq!(
+            tolerant.config().log_auto_scroll_mode,
+            LogScrollMode::Snappy
+        );
+        assert_eq!(tolerant.config().locale, Locale::EnUs);
+        assert!(tolerant.last_load_warning().is_none());
+
+        store
+            .update(|cfg| cfg.log_auto_scroll_mode = LogScrollMode::Smooth)
+            .unwrap();
+        store.reset_to_default().unwrap();
+        assert_eq!(
+            ConfigStore::load_from_path(path)
+                .config()
+                .log_auto_scroll_mode,
             LogScrollMode::Snappy
         );
     }
