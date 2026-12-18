@@ -49,6 +49,11 @@ fn defaults_resolve_like_the_old_hardcoded_keys() {
         assert_eq!(s.resolve("f", CTRL), Some((ShortcutAction::Search, None)));
     }
     assert_eq!(
+        s.resolve("space", CTRL),
+        Some((ShortcutAction::PauseReceive, None))
+    );
+    assert_eq!(s.display(ShortcutAction::PauseReceive), "Ctrl+Space");
+    assert_eq!(
         s.resolve("3", CTRL),
         Some((ShortcutAction::JumpSession, Some(3)))
     );
@@ -263,7 +268,11 @@ fn to_raw_round_trips() {
     let raw = s.to_raw();
     assert_eq!(raw.get("new_session").map(String::as_str), Some("ctrl-n"));
     assert_eq!(raw.get("quick_send").map(String::as_str), Some("ctrl-alt"));
-    assert_eq!(raw.len(), 7);
+    assert_eq!(
+        raw.get("pause_receive").map(String::as_str),
+        Some("ctrl-space")
+    );
+    assert_eq!(raw.len(), ShortcutAction::ALL.len());
     assert_eq!(Shortcuts::from_raw(&raw), s);
 }
 

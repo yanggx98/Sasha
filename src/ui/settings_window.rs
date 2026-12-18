@@ -36,6 +36,7 @@ fn shortcut_button_id(action: ShortcutAction, kind: &str) -> &'static str {
         ("change", ShortcutAction::NextSession) => "shortcut-change-next-session",
         ("change", ShortcutAction::PrevSession) => "shortcut-change-prev-session",
         ("change", ShortcutAction::Search) => "shortcut-change-search",
+        ("change", ShortcutAction::PauseReceive) => "shortcut-change-pause-receive",
         ("change", ShortcutAction::JumpSession) => "shortcut-change-jump-session",
         ("change", ShortcutAction::QuickSend) => "shortcut-change-quick-send",
         (_, ShortcutAction::NewSession) => "shortcut-reset-new-session",
@@ -43,6 +44,7 @@ fn shortcut_button_id(action: ShortcutAction, kind: &str) -> &'static str {
         (_, ShortcutAction::NextSession) => "shortcut-reset-next-session",
         (_, ShortcutAction::PrevSession) => "shortcut-reset-prev-session",
         (_, ShortcutAction::Search) => "shortcut-reset-search",
+        (_, ShortcutAction::PauseReceive) => "shortcut-reset-pause-receive",
         (_, ShortcutAction::JumpSession) => "shortcut-reset-jump-session",
         (_, ShortcutAction::QuickSend) => "shortcut-reset-quick-send",
     }
@@ -232,6 +234,7 @@ impl SettingsWindow {
                 ShortcutAction::NextSession => "shortcuts.next_session",
                 ShortcutAction::PrevSession => "shortcuts.prev_session",
                 ShortcutAction::Search => "shortcuts.search",
+                ShortcutAction::PauseReceive => "shortcuts.pause_receive",
                 ShortcutAction::JumpSession => "shortcuts.jump_session",
                 ShortcutAction::QuickSend => "shortcuts.quick_send",
             },
@@ -371,6 +374,94 @@ impl SettingsWindow {
         });
         self.save_error = result.err();
         cx.notify();
+    }
+
+    fn set_log_auto_scroll_mode(
+        &mut self,
+        mode: crate::model::LogScrollMode,
+        cx: &mut Context<Self>,
+    ) {
+        let result = self.config_store.update(cx, |store, cx| {
+            let res = store.update(|cfg| cfg.log_auto_scroll_mode = mode);
+            cx.notify();
+            res
+        });
+        self.save_error = result.err();
+        cx.notify();
+    }
+
+    fn set_show_title_bar(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let result = self.config_store.update(cx, |store, cx| {
+            let res = store.update(|cfg| cfg.show_title_bar = enabled);
+            cx.notify();
+            res
+        });
+        self.save_error = result.err();
+        cx.notify();
+    }
+
+    fn render_scroll_mode_picker(
+        &self,
+        id_prefix: &'static str,
+        current: crate::model::LogScrollMode,
+        locale: Locale,
+        on_select: fn(&mut Self, crate::model::LogScrollMode, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        h_flex()
+            .p_0p5()
+            .rounded(px(6.))
+            .bg(theme.bg_card)
+            .gap_0p5()
+            .children(
+                [
+                    (
+                        "snappy",
+                        crate::model::LogScrollMode::Snappy,
+                        "settings.log_scroll_snappy",
+                    ),
+                    (
+                        "smooth",
+                        crate::model::LogScrollMode::Smooth,
+                        "settings.log_scroll_smooth",
+                    ),
+                    (
+                        "instant",
+                        crate::model::LogScrollMode::Instant,
+                        "settings.log_scroll_instant",
+                    ),
+                ]
+                .into_iter()
+                .map(|(suffix, mode, label_key)| {
+                    let is_selected = current == mode;
+                    div()
+                        .id(SharedString::from(format!("{id_prefix}-{suffix}")))
+                        .px_2p5()
+                        .py_1()
+                        .rounded(px(4.))
+                        .text_xs()
+                        .cursor_pointer()
+                        .when(is_selected, |this| {
+                            this.bg(theme.bg_toggle_active)
+                                .text_color(theme.accent_blue_hover)
+                                .font_weight(FontWeight::MEDIUM)
+                        })
+                        .when(!is_selected, |this| {
+                            this.text_color(theme.text_secondary)
+                                .hover(|s| s.bg(theme.bg_hover).text_color(theme.text_primary))
+                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                on_select(this, mode, cx);
+                            }),
+                        )
+                        .child(tr_shared(locale, label_key))
+                }),
+            )
+            .into_any_element()
     }
 
     /// A color row changed: preview the draft when every row is valid.
@@ -1430,12 +1521,22 @@ impl SettingsWindow {
 
     fn render_view_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = self.current_locale(cx);
-        let (current_size, current_wrap, current_scroll_mode, bg_image, bg_opacity) = {
+        let (
+            current_size,
+            current_wrap,
+            current_scroll_mode,
+            current_auto_scroll_mode,
+            show_title_bar,
+            bg_image,
+            bg_opacity,
+        ) = {
             let cfg = self.config_store.read(cx).config();
             (
                 cfg.log_font_size,
                 cfg.log_wrap,
                 cfg.log_scroll_mode,
+                cfg.log_auto_scroll_mode,
+                cfg.show_title_bar,
                 cfg.background_image.clone(),
                 cfg.background_opacity,
             )
@@ -1534,57 +1635,56 @@ impl SettingsWindow {
             )
             .into_any_element();
 
-        let scroll_mode_picker = h_flex()
+        let scroll_mode_picker = self.render_scroll_mode_picker(
+            "settings-log-scroll",
+            current_scroll_mode,
+            locale,
+            Self::set_log_scroll_mode,
+            cx,
+        );
+        let auto_scroll_mode_picker = self.render_scroll_mode_picker(
+            "settings-log-auto-scroll",
+            current_auto_scroll_mode,
+            locale,
+            Self::set_log_auto_scroll_mode,
+            cx,
+        );
+        let show_title_bar_picker = h_flex()
             .p_0p5()
             .rounded(px(6.))
             .bg(theme.bg_card)
             .gap_0p5()
             .children(
-                [
-                    (
-                        "settings-log-scroll-snappy",
-                        crate::model::LogScrollMode::Snappy,
-                        "settings.log_scroll_snappy",
-                    ),
-                    (
-                        "settings-log-scroll-smooth",
-                        crate::model::LogScrollMode::Smooth,
-                        "settings.log_scroll_smooth",
-                    ),
-                    (
-                        "settings-log-scroll-instant",
-                        crate::model::LogScrollMode::Instant,
-                        "settings.log_scroll_instant",
-                    ),
-                ]
-                .into_iter()
-                .map(|(id, mode, label_key)| {
-                    let is_selected = current_scroll_mode == mode;
-                    div()
-                        .id(id)
-                        .px_2p5()
-                        .py_1()
-                        .rounded(px(4.))
-                        .text_xs()
-                        .cursor_pointer()
-                        .when(is_selected, |this| {
-                            this.bg(theme.bg_toggle_active)
-                                .text_color(theme.accent_blue_hover)
-                                .font_weight(FontWeight::MEDIUM)
-                        })
-                        .when(!is_selected, |this| {
-                            this.text_color(theme.text_secondary)
-                                .hover(|s| s.bg(theme.bg_hover).text_color(theme.text_primary))
-                        })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.set_log_scroll_mode(mode, cx);
-                            }),
-                        )
-                        .child(tr_shared(locale, label_key))
-                }),
+                [(true, "settings.on"), (false, "settings.off")]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, (value, key))| {
+                        let selected = show_title_bar == value;
+                        div()
+                            .id(ElementId::named_usize("settings-show-title-bar", idx))
+                            .px_2p5()
+                            .py_1()
+                            .rounded(px(4.))
+                            .text_xs()
+                            .cursor_pointer()
+                            .when(selected, |this| {
+                                this.bg(theme.bg_toggle_active)
+                                    .text_color(theme.accent_blue_hover)
+                                    .font_weight(FontWeight::MEDIUM)
+                            })
+                            .when(!selected, |this| {
+                                this.text_color(theme.text_secondary)
+                                    .hover(|s| s.bg(theme.bg_hover).text_color(theme.text_primary))
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.set_show_title_bar(value, cx);
+                                }),
+                            )
+                            .child(tr_shared(locale, key))
+                    }),
             )
             .into_any_element();
 
@@ -1834,6 +1934,16 @@ impl SettingsWindow {
                 tr_shared(locale, "settings.log_scroll_title"),
                 tr_shared(locale, "settings.log_scroll_desc"),
                 scroll_mode_picker,
+            ))
+            .child(self.render_setting_row(
+                tr_shared(locale, "settings.log_auto_scroll_title"),
+                tr_shared(locale, "settings.log_auto_scroll_desc"),
+                auto_scroll_mode_picker,
+            ))
+            .child(self.render_setting_row(
+                tr_shared(locale, "settings.show_title_bar_title"),
+                tr_shared(locale, "settings.show_title_bar_desc"),
+                show_title_bar_picker,
             ))
             .child(self.render_setting_row(
                 tr_shared(locale, "settings.theme_title"),

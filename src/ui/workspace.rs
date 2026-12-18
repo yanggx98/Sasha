@@ -50,7 +50,7 @@ use crate::ui::filter_bar::{
     animate_content_corners, animate_frame_inset,
 };
 use crate::ui::log_pointer::LogSelectHandle;
-use crate::ui::log_scroll::LogScrollController;
+use crate::ui::log_scroll::{LogScrollController, is_at_bottom};
 use crate::ui::log_view::{LogView, log_row_height_hint};
 use crate::ui::marker_editor::{
     MARKER_EDITOR_HEIGHT, MARKER_EDITOR_WIDTH, MarkerEditor, MarkerEditorState,
@@ -136,6 +136,12 @@ struct SessionTab {
     /// True when auto-scroll was paused by manual scrolling/jumping rather than
     /// the toolbar toggle, so scrolling back to the bottom restores it automatically.
     auto_scroll_paused_by_scroll: bool,
+    /// True after toggling Auto-Scroll ON via the toolbar until `sync_log_list_state`
+    /// executes the distance-aware return to bottom with `window`.
+    pending_auto_scroll_return: bool,
+    /// Forces the next auto-scroll sync to snap straight to the bottom (used after
+    /// tab switches, session resets, and log clears).
+    snap_auto_scroll_once: bool,
     /// `(item count, font size)` last given a uniform row-height hint.
     row_hint_key: Option<(usize, u16)>,
     log_filter: LogFilterState,
@@ -250,6 +256,8 @@ impl SessionTab {
             log_list_state: ListState::new(0, ListAlignment::Top, px(200.)),
             log_scroll: LogScrollController::new(),
             auto_scroll_paused_by_scroll: false,
+            pending_auto_scroll_return: false,
+            snap_auto_scroll_once: false,
             row_hint_key: None,
             log_filter: LogFilterState::default(),
             log_projection: LogProjection::default(),
@@ -313,6 +321,9 @@ impl SessionTab {
             self.state.send.line_ending.is_active(),
             self.state.connection.is_connected(),
         );
+        self.log_scroll.cancel();
+        self.pending_auto_scroll_return = false;
+        self.snap_auto_scroll_once = true;
         self.log_projection = LogProjection::default();
         self.last_notice = false;
         self.log_list_state.reset(0);
@@ -385,7 +396,13 @@ impl SessionTab {
         }
     }
 
-    fn sync_log_list_state(&mut self, log_font_size: u16, log_wrap: crate::model::LogWrap) {
+    fn sync_log_list_state(
+        &mut self,
+        log_font_size: u16,
+        log_wrap: crate::model::LogWrap,
+        auto_scroll_mode: crate::model::LogScrollMode,
+        window: &mut Window,
+    ) {
         // Markers die with the entries the buffer limit evicted.
         self.state
             .markers
@@ -442,9 +459,57 @@ impl SessionTab {
 
         self.ensure_log_row_height_hints(log_font_size);
 
-        if self.state.receive.auto_scroll && content_changed {
-            self.log_scroll.cancel();
-            self.log_list_state.scroll_to_end();
+        let snap_once = std::mem::take(&mut self.snap_auto_scroll_once);
+        let pending_return = std::mem::take(&mut self.pending_auto_scroll_return);
+
+        if self.state.receive.auto_scroll {
+            if flags_changed || snap_once {
+                if content_changed
+                    || flags_changed
+                    || pending_return
+                    || !is_at_bottom(&self.log_list_state)
+                {
+                    self.log_scroll.cancel();
+                    self.log_list_state.scroll_to_end();
+                }
+            } else {
+                let mut evicted_anchor = false;
+                if removed {
+                    if let Some(id) = anchor_id {
+                        if self
+                            .log_projection
+                            .rows
+                            .first()
+                            .is_none_or(|first| id < first.id)
+                        {
+                            evicted_anchor = true;
+                        } else {
+                            let index = self
+                                .log_projection
+                                .rows
+                                .partition_point(|row| row.id < id)
+                                .min(self.log_projection.rows.len().saturating_sub(1));
+                            self.log_list_state.scroll_to(ListOffset {
+                                item_ix: index,
+                                ..old_offset
+                            });
+                        }
+                    }
+                }
+                if evicted_anchor {
+                    self.log_scroll.cancel();
+                    self.log_list_state.scroll_to_end();
+                } else if pending_return {
+                    self.log_scroll.return_to_bottom(
+                        &self.log_list_state,
+                        auto_scroll_mode,
+                        window,
+                    );
+                } else if content_changed {
+                    self.log_scroll
+                        .follow_tail(&self.log_list_state, auto_scroll_mode, window);
+                }
+            }
         } else if flags_changed || removed {
             if let Some(id) = anchor_id {
                 self.log_scroll.cancel();
@@ -743,6 +808,8 @@ pub struct SashaApp {
     last_frame_tab: Option<u64>,
     /// The line running around the filter frame's content, created the first time it is needed.
     filter_frame_edge: Option<Entity<FilterFrameEdge>>,
+    /// Last title pushed to the native OS window so we avoid redundant calls per frame.
+    last_window_title: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -863,6 +930,28 @@ impl SashaApp {
             _marker_editor_subscription: None,
             last_frame_tab: None,
             filter_frame_edge: None,
+            last_window_title: String::new(),
+        }
+    }
+
+    fn active_session_title(&self, locale: Locale) -> Option<String> {
+        let tab = self.active_tab();
+        if tab.page != AppPage::Workspace {
+            return None;
+        }
+        if tab.state.is_simulated_session {
+            Some(tr(locale, "tab.simulated_demo").into_owned())
+        } else if !tab.state.config.port.is_empty() {
+            Some(tab.state.config.port.clone())
+        } else {
+            None
+        }
+    }
+
+    fn window_title(&self, locale: Locale) -> String {
+        match self.active_session_title(locale) {
+            Some(session) => format!("{session} - Sasha"),
+            None => "Sasha".to_string(),
         }
     }
 
@@ -1018,9 +1107,11 @@ impl SashaApp {
         if self.active_tab_id == tab_id || !self.tabs.iter().any(|t| t.id == tab_id) {
             return;
         }
+        self.active_tab_mut().log_scroll.cancel();
         self.dismiss_picker_state();
         TextSelection::clear(window, cx);
         self.active_tab_id = tab_id;
+        self.active_tab_mut().snap_auto_scroll_once = true;
         self.notify_throughput_window(true, cx);
         cx.notify();
     }
@@ -2157,14 +2248,14 @@ impl SashaApp {
         tab.auto_scroll_paused_by_scroll = false;
         tab.state.toggle_auto_scroll();
         tab.motion.rx_auto_scroll.set(tab.state.receive.auto_scroll);
-        if tab.state.receive.auto_scroll {
-            tab.log_list_state.scroll_to_end();
-        }
+        tab.pending_auto_scroll_return = tab.state.receive.auto_scroll;
         cx.notify();
     }
 
     pub fn disable_receive_auto_scroll(&mut self, cx: &mut Context<Self>) {
         let tab = self.active_tab_mut();
+        tab.log_scroll.cancel_tail_follow();
+        tab.pending_auto_scroll_return = false;
         if tab.state.receive.auto_scroll {
             tab.state.toggle_auto_scroll();
             tab.motion.rx_auto_scroll.set(tab.state.receive.auto_scroll);
@@ -2177,6 +2268,7 @@ impl SashaApp {
         let tab = self.active_tab_mut();
         if !tab.state.receive.auto_scroll && tab.auto_scroll_paused_by_scroll {
             tab.auto_scroll_paused_by_scroll = false;
+            tab.pending_auto_scroll_return = false;
             tab.state.toggle_auto_scroll();
             tab.motion.rx_auto_scroll.set(tab.state.receive.auto_scroll);
             tab.log_list_state.scroll_to_end();
@@ -2187,6 +2279,8 @@ impl SashaApp {
     pub fn clear_receive_logs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = self.active_tab_mut();
         tab.log_scroll.cancel();
+        tab.pending_auto_scroll_return = false;
+        tab.snap_auto_scroll_once = true;
         tab.state.clear_receive_logs();
         self.sync_log_selection(window, cx);
         cx.notify();
@@ -3183,13 +3277,13 @@ impl SashaApp {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
 
+        let locale = self.current_locale(cx);
         let bounds = Bounds::centered(None, size(px(480.), px(500.)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(420.), px(440.))),
-            is_resizable: true,
-            ..TitleBar::window_options()
-        };
+        let options = window_options_with_title(
+            format!("{} - Sasha", tr(locale, "quick.title")),
+            bounds,
+            size(px(420.), px(440.)),
+        );
         let config_store = self.config_store.clone();
         if let Ok((handle, _)) = open_window(options, cx, move |window, cx| {
             let store = config_store.clone();
@@ -3563,13 +3657,13 @@ impl SashaApp {
             return;
         }
 
+        let locale = self.current_locale(cx);
         let bounds = Bounds::centered(None, size(px(620.), px(460.)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(520.), px(400.))),
-            is_resizable: true,
-            ..TitleBar::window_options()
-        };
+        let options = window_options_with_title(
+            format!("{} - Sasha", tr(locale, "tab.settings_label")),
+            bounds,
+            size(px(520.), px(400.)),
+        );
 
         let config_store = self.config_store.clone();
         if let Ok((handle, _)) = open_window(options, cx, move |window, cx| {
@@ -3640,13 +3734,13 @@ impl SashaApp {
             return;
         }
 
+        let locale = self.current_locale(cx);
         let bounds = Bounds::centered(None, size(px(640.), px(420.)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(480.), px(340.))),
-            is_resizable: true,
-            ..TitleBar::window_options()
-        };
+        let options = window_options_with_title(
+            format!("{} - Sasha", tr(locale, "throughput.title")),
+            bounds,
+            size(px(480.), px(340.)),
+        );
 
         let weak_app = cx.entity().downgrade();
         let config_store = self.config_store.clone();
@@ -3669,7 +3763,12 @@ impl SashaApp {
         }
     }
 
-    fn build_tab_rail(&self, theme: NanoTheme, cx: &mut Context<Self>) -> TabRail {
+    fn build_tab_rail(
+        &self,
+        theme: NanoTheme,
+        reserve_top_bar: bool,
+        cx: &mut Context<Self>,
+    ) -> TabRail {
         let weak = cx.entity().downgrade();
         let on_select_tab = Rc::new(move |tab_id: u64, window: &mut Window, cx: &mut App| {
             let _ = weak.update(cx, |this, cx| this.select_tab(tab_id, window, cx));
@@ -3705,6 +3804,32 @@ impl SashaApp {
                 .shortcuts
                 .display(ShortcutAction::NewSession),
         )
+        .reserve_top_bar(reserve_top_bar)
+    }
+
+    fn build_full_title_bar(&self, surface_theme: NanoTheme, locale: Locale) -> impl IntoElement {
+        let session = self.active_session_title(locale);
+        TitleBar::new()
+            .w_full()
+            .bg(surface_theme.bg_card)
+            .border_b_1()
+            .border_color(self.theme.border_card)
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_1p5()
+                    .text_xs()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(self.theme.text_primary)
+                            .child("Sasha"),
+                    )
+                    .when_some(session, |this, session| {
+                        this.child(div().text_color(self.theme.text_muted).child("·"))
+                            .child(div().text_color(self.theme.text_secondary).child(session))
+                    }),
+            )
     }
 
     fn build_top_bar(&self, script_width: Pixels) -> impl IntoElement {
@@ -3769,6 +3894,23 @@ impl SashaApp {
     }
 }
 
+fn window_options_with_title(
+    title: impl Into<SharedString>,
+    bounds: Bounds<Pixels>,
+    min_size: Size<Pixels>,
+) -> WindowOptions {
+    let mut base = TitleBar::window_options();
+    if let Some(titlebar) = base.titlebar.as_mut() {
+        titlebar.title = Some(title.into());
+    }
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(min_size),
+        is_resizable: true,
+        ..base
+    }
+}
+
 pub(crate) fn image_format_for_path(path: &Path) -> Option<ImageFormat> {
     let ext = path.extension()?.to_str()?;
     if ext.eq_ignore_ascii_case("png") {
@@ -3795,6 +3937,12 @@ fn load_background_image(path: &Path) -> Option<Arc<Image>> {
 impl Render for SashaApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = self.current_locale(cx);
+        let window_title = self.window_title(locale);
+        if self.last_window_title != window_title {
+            window.set_window_title(&window_title);
+            self.last_window_title = window_title;
+        }
+        let show_title_bar = self.config_store.read(cx).config().show_title_bar;
         self.sync_placeholders_if_locale_changed(locale, window, cx);
         self.theme = self.theme_manager.read(cx).nano();
         let (bg_image, bg_opacity) = self.sync_background_image(cx);
@@ -3806,7 +3954,7 @@ impl Render for SashaApp {
             self.theme
         };
         let bg_layer = self.build_background_layer(bg_image, bg_opacity);
-        let tab_rail = self.build_tab_rail(surface_theme, cx);
+        let tab_rail = self.build_tab_rail(surface_theme, !show_title_bar, cx);
         let active_id = self.active_tab_id;
 
         if self.active_tab().page == AppPage::Start {
@@ -3877,9 +4025,14 @@ impl Render for SashaApp {
                         cx.stop_propagation();
                     }
                 }))
+                .when(show_title_bar, |this| {
+                    this.child(self.build_full_title_bar(surface_theme, locale))
+                })
                 .child(
                     h_flex()
-                        .size_full()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
                         .child(
                             div().flex_1().min_w_0().h_full().child(
                                 StartPage::new(
@@ -3907,17 +4060,20 @@ impl Render for SashaApp {
                         )
                         .child(tab_rail),
                 )
-                .child(self.build_top_bar(px(0.)))
+                .when(!show_title_bar, |this| {
+                    this.child(self.build_top_bar(px(0.)))
+                })
                 .into_any_element();
         }
 
-        let (log_font_size, log_buffer_limit, log_wrap, log_scroll_mode) = {
+        let (log_font_size, log_buffer_limit, log_wrap, log_scroll_mode, log_auto_scroll_mode) = {
             let cfg = self.config_store.read(cx).config();
             (
                 cfg.log_font_size,
                 cfg.log_buffer_limit,
                 cfg.log_wrap,
                 cfg.log_scroll_mode,
+                cfg.log_auto_scroll_mode,
             )
         };
         if std::mem::take(&mut self.active_tab_mut().pending_selection_reset) {
@@ -3928,7 +4084,7 @@ impl Render for SashaApp {
             let tab = self.active_tab_mut();
             let log_len = tab.state.logs.len();
             tab.log_selection.observe_log_len(log_len);
-            tab.sync_log_list_state(log_font_size, log_wrap);
+            tab.sync_log_list_state(log_font_size, log_wrap, log_auto_scroll_mode, window);
         }
         let filter_on = self.active_tab().log_filter.is_active();
         let (frame_mounted, frame_transition) = self.frame_state(active_id, filter_on, cx);
@@ -4246,12 +4402,14 @@ impl Render for SashaApp {
         };
 
         let quick_search_input = self.ensure_quick_search_input(active_id, window, cx);
-        let search_keys = self
-            .config_store
-            .read(cx)
-            .config()
-            .shortcuts
-            .display(ShortcutAction::Search);
+        let (search_keys, pause_keys) = {
+            let store = self.config_store.read(cx);
+            let shortcuts = &store.config().shortcuts;
+            (
+                shortcuts.display(ShortcutAction::Search),
+                shortcuts.display(ShortcutAction::PauseReceive),
+            )
+        };
         let (quick_commands, skipped_count, quick_send_mods) = {
             let store = self.config_store.read(cx);
             (
@@ -4575,6 +4733,15 @@ impl Render for SashaApp {
                     return;
                 }
 
+                if matches!(
+                    this.shortcut_for(event, cx),
+                    Some((ShortcutAction::PauseReceive, _))
+                ) {
+                    this.toggle_receive_pause(cx);
+                    cx.stop_propagation();
+                    return;
+                }
+
                 if event.keystroke.key.eq_ignore_ascii_case("f3")
                     && this.active_tab().log_search.open
                 {
@@ -4626,9 +4793,14 @@ impl Render for SashaApp {
                     _ => {}
                 }
             }))
+            .when(show_title_bar, |this| {
+                this.child(self.build_full_title_bar(surface_theme, locale))
+            })
             .child(
                 h_flex()
-                    .size_full()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
                     .child(
                         v_flex()
                             .id("workspace-main")
@@ -4765,6 +4937,7 @@ impl Render for SashaApp {
                                                     on_tx_line_ending,
                                                 )
                                                 .copy_all(log_copied, on_rx_copy)
+                                                .pause_shortcut(pause_keys.clone())
                                                 .search_shortcut(search_keys.clone())
                                                 .send_collapse(
                                                     send_collapsed,
@@ -4902,14 +5075,16 @@ impl Render for SashaApp {
                     )
                     .child(tab_rail),
             )
-            .child(self.build_top_bar(script_panel_width))
+            .when(!show_title_bar, |this| {
+                this.child(self.build_top_bar(script_panel_width))
+            })
             .when_some(marker_overlay, |this, overlay| this.child(overlay))
             .when_some(picker_overlay, |this, (kind, input)| {
                 this.child(
                     div()
                         .id("parameter-picker-layer")
                         .absolute()
-                        .top(px(40.))
+                        .top(if show_title_bar { px(42.) } else { px(40.) })
                         .left_0()
                         .right_0()
                         .flex()

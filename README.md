@@ -68,6 +68,7 @@ cargo run --locked            # or: cargo build --release --locked  ->  target/r
 | `Ctrl+1` … `Ctrl+8`, `Ctrl+9` | Jump to session 1–8 / the last session |
 | `Alt+1` … `Alt+9` | Send the matching quick-send command |
 | `Ctrl+F` | Search logs |
+| `Ctrl+Space` | Pause / resume receive display |
 | `Ctrl+C` | Copy selected text |
 
 These are the defaults. Everything except copy can be changed in **Settings → Shortcuts**.
