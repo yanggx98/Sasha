@@ -808,6 +808,8 @@ pub struct SashaApp {
     last_frame_tab: Option<u64>,
     /// The line running around the filter frame's content, created the first time it is needed.
     filter_frame_edge: Option<Entity<FilterFrameEdge>>,
+    /// Last title pushed to the native OS window so we avoid redundant calls per frame.
+    last_window_title: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -928,6 +930,28 @@ impl SashaApp {
             _marker_editor_subscription: None,
             last_frame_tab: None,
             filter_frame_edge: None,
+            last_window_title: String::new(),
+        }
+    }
+
+    fn active_session_title(&self, locale: Locale) -> Option<String> {
+        let tab = self.active_tab();
+        if tab.page != AppPage::Workspace {
+            return None;
+        }
+        if tab.state.is_simulated_session {
+            Some(tr(locale, "tab.simulated_demo").into_owned())
+        } else if !tab.state.config.port.is_empty() {
+            Some(tab.state.config.port.clone())
+        } else {
+            None
+        }
+    }
+
+    fn window_title(&self, locale: Locale) -> String {
+        match self.active_session_title(locale) {
+            Some(session) => format!("{session} - Sasha"),
+            None => "Sasha".to_string(),
         }
     }
 
@@ -3253,13 +3277,13 @@ impl SashaApp {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
 
+        let locale = self.current_locale(cx);
         let bounds = Bounds::centered(None, size(px(480.), px(500.)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(420.), px(440.))),
-            is_resizable: true,
-            ..TitleBar::window_options()
-        };
+        let options = window_options_with_title(
+            format!("{} - Sasha", tr(locale, "quick.title")),
+            bounds,
+            size(px(420.), px(440.)),
+        );
         let config_store = self.config_store.clone();
         if let Ok((handle, _)) = open_window(options, cx, move |window, cx| {
             let store = config_store.clone();
@@ -3633,13 +3657,13 @@ impl SashaApp {
             return;
         }
 
+        let locale = self.current_locale(cx);
         let bounds = Bounds::centered(None, size(px(620.), px(460.)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(520.), px(400.))),
-            is_resizable: true,
-            ..TitleBar::window_options()
-        };
+        let options = window_options_with_title(
+            format!("{} - Sasha", tr(locale, "tab.settings_label")),
+            bounds,
+            size(px(520.), px(400.)),
+        );
 
         let config_store = self.config_store.clone();
         if let Ok((handle, _)) = open_window(options, cx, move |window, cx| {
@@ -3710,13 +3734,13 @@ impl SashaApp {
             return;
         }
 
+        let locale = self.current_locale(cx);
         let bounds = Bounds::centered(None, size(px(640.), px(420.)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(480.), px(340.))),
-            is_resizable: true,
-            ..TitleBar::window_options()
-        };
+        let options = window_options_with_title(
+            format!("{} - Sasha", tr(locale, "throughput.title")),
+            bounds,
+            size(px(480.), px(340.)),
+        );
 
         let weak_app = cx.entity().downgrade();
         let config_store = self.config_store.clone();
@@ -3739,7 +3763,12 @@ impl SashaApp {
         }
     }
 
-    fn build_tab_rail(&self, theme: NanoTheme, cx: &mut Context<Self>) -> TabRail {
+    fn build_tab_rail(
+        &self,
+        theme: NanoTheme,
+        reserve_top_bar: bool,
+        cx: &mut Context<Self>,
+    ) -> TabRail {
         let weak = cx.entity().downgrade();
         let on_select_tab = Rc::new(move |tab_id: u64, window: &mut Window, cx: &mut App| {
             let _ = weak.update(cx, |this, cx| this.select_tab(tab_id, window, cx));
@@ -3775,6 +3804,32 @@ impl SashaApp {
                 .shortcuts
                 .display(ShortcutAction::NewSession),
         )
+        .reserve_top_bar(reserve_top_bar)
+    }
+
+    fn build_full_title_bar(&self, surface_theme: NanoTheme, locale: Locale) -> impl IntoElement {
+        let session = self.active_session_title(locale);
+        TitleBar::new()
+            .w_full()
+            .bg(surface_theme.bg_card)
+            .border_b_1()
+            .border_color(self.theme.border_card)
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_1p5()
+                    .text_xs()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(self.theme.text_primary)
+                            .child("Sasha"),
+                    )
+                    .when_some(session, |this, session| {
+                        this.child(div().text_color(self.theme.text_muted).child("·"))
+                            .child(div().text_color(self.theme.text_secondary).child(session))
+                    }),
+            )
     }
 
     fn build_top_bar(&self, script_width: Pixels) -> impl IntoElement {
@@ -3839,6 +3894,23 @@ impl SashaApp {
     }
 }
 
+fn window_options_with_title(
+    title: impl Into<SharedString>,
+    bounds: Bounds<Pixels>,
+    min_size: Size<Pixels>,
+) -> WindowOptions {
+    let mut base = TitleBar::window_options();
+    if let Some(titlebar) = base.titlebar.as_mut() {
+        titlebar.title = Some(title.into());
+    }
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(min_size),
+        is_resizable: true,
+        ..base
+    }
+}
+
 pub(crate) fn image_format_for_path(path: &Path) -> Option<ImageFormat> {
     let ext = path.extension()?.to_str()?;
     if ext.eq_ignore_ascii_case("png") {
@@ -3865,6 +3937,12 @@ fn load_background_image(path: &Path) -> Option<Arc<Image>> {
 impl Render for SashaApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = self.current_locale(cx);
+        let window_title = self.window_title(locale);
+        if self.last_window_title != window_title {
+            window.set_window_title(&window_title);
+            self.last_window_title = window_title;
+        }
+        let show_title_bar = self.config_store.read(cx).config().show_title_bar;
         self.sync_placeholders_if_locale_changed(locale, window, cx);
         self.theme = self.theme_manager.read(cx).nano();
         let (bg_image, bg_opacity) = self.sync_background_image(cx);
@@ -3876,7 +3954,7 @@ impl Render for SashaApp {
             self.theme
         };
         let bg_layer = self.build_background_layer(bg_image, bg_opacity);
-        let tab_rail = self.build_tab_rail(surface_theme, cx);
+        let tab_rail = self.build_tab_rail(surface_theme, !show_title_bar, cx);
         let active_id = self.active_tab_id;
 
         if self.active_tab().page == AppPage::Start {
@@ -3947,9 +4025,14 @@ impl Render for SashaApp {
                         cx.stop_propagation();
                     }
                 }))
+                .when(show_title_bar, |this| {
+                    this.child(self.build_full_title_bar(surface_theme, locale))
+                })
                 .child(
                     h_flex()
-                        .size_full()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
                         .child(
                             div().flex_1().min_w_0().h_full().child(
                                 StartPage::new(
@@ -3977,7 +4060,9 @@ impl Render for SashaApp {
                         )
                         .child(tab_rail),
                 )
-                .child(self.build_top_bar(px(0.)))
+                .when(!show_title_bar, |this| {
+                    this.child(self.build_top_bar(px(0.)))
+                })
                 .into_any_element();
         }
 
@@ -4708,9 +4793,14 @@ impl Render for SashaApp {
                     _ => {}
                 }
             }))
+            .when(show_title_bar, |this| {
+                this.child(self.build_full_title_bar(surface_theme, locale))
+            })
             .child(
                 h_flex()
-                    .size_full()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
                     .child(
                         v_flex()
                             .id("workspace-main")
@@ -4985,14 +5075,16 @@ impl Render for SashaApp {
                     )
                     .child(tab_rail),
             )
-            .child(self.build_top_bar(script_panel_width))
+            .when(!show_title_bar, |this| {
+                this.child(self.build_top_bar(script_panel_width))
+            })
             .when_some(marker_overlay, |this, overlay| this.child(overlay))
             .when_some(picker_overlay, |this, (kind, input)| {
                 this.child(
                     div()
                         .id("parameter-picker-layer")
                         .absolute()
-                        .top(px(40.))
+                        .top(if show_title_bar { px(42.) } else { px(40.) })
                         .left_0()
                         .right_0()
                         .flex()

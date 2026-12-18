@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: [windows-latest, ubuntu-latest, macos-15, macos-15-intel]
     steps:
       - uses: actions/checkout@v4
 
@@ -33,6 +33,14 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libudev-dev libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libxcb1-dev libx11-xcb-dev libasound2-dev libvulkan1
+
+      - name: Ensure macOS Metal toolchain is available
+        if: runner.os == 'macOS'
+        run: |
+          if ! xcrun --sdk macosx metal --version; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          xcrun --sdk macosx metal --version
 
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal

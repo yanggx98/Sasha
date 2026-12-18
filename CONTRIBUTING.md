@@ -70,8 +70,9 @@ By contributing, you agree that your contributions are licensed under
 
 Pushing the tag runs the release workflow, which builds `sasha-windows-x86_64.exe` and
 `sasha-windows-x86_64.zip` (the same exe, zipped for manual download),
-`sasha-linux-x86_64.tar.gz` and `sasha-macos-aarch64.tar.gz` (each with a `.sha256`
-file) and publishes them together. The Windows build must pass; a Linux or macOS
+`sasha-linux-x86_64.tar.gz`, `sasha-macos-aarch64.zip`, and `sasha-macos-x86_64.zip`
+(each with a `.sha256` file; macOS zips contain an ad-hoc signed `Sasha.app` bundle
+plus `sasha-cli`) and publishes them together. The Windows build must pass; a Linux or macOS
 failure only leaves that package out. The in-app updater installs the Windows asset
 only, and it needs the bare `.exe` asset to stay (it replaces the running executable
 with the downloaded file); other platforms are directed to the release page.

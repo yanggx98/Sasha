@@ -390,6 +390,16 @@ impl SettingsWindow {
         cx.notify();
     }
 
+    fn set_show_title_bar(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let result = self.config_store.update(cx, |store, cx| {
+            let res = store.update(|cfg| cfg.show_title_bar = enabled);
+            cx.notify();
+            res
+        });
+        self.save_error = result.err();
+        cx.notify();
+    }
+
     fn render_scroll_mode_picker(
         &self,
         id_prefix: &'static str,
@@ -1516,6 +1526,7 @@ impl SettingsWindow {
             current_wrap,
             current_scroll_mode,
             current_auto_scroll_mode,
+            show_title_bar,
             bg_image,
             bg_opacity,
         ) = {
@@ -1525,6 +1536,7 @@ impl SettingsWindow {
                 cfg.log_wrap,
                 cfg.log_scroll_mode,
                 cfg.log_auto_scroll_mode,
+                cfg.show_title_bar,
                 cfg.background_image.clone(),
                 cfg.background_opacity,
             )
@@ -1637,6 +1649,44 @@ impl SettingsWindow {
             Self::set_log_auto_scroll_mode,
             cx,
         );
+        let show_title_bar_picker = h_flex()
+            .p_0p5()
+            .rounded(px(6.))
+            .bg(theme.bg_card)
+            .gap_0p5()
+            .children(
+                [(true, "settings.on"), (false, "settings.off")]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, (value, key))| {
+                        let selected = show_title_bar == value;
+                        div()
+                            .id(ElementId::named_usize("settings-show-title-bar", idx))
+                            .px_2p5()
+                            .py_1()
+                            .rounded(px(4.))
+                            .text_xs()
+                            .cursor_pointer()
+                            .when(selected, |this| {
+                                this.bg(theme.bg_toggle_active)
+                                    .text_color(theme.accent_blue_hover)
+                                    .font_weight(FontWeight::MEDIUM)
+                            })
+                            .when(!selected, |this| {
+                                this.text_color(theme.text_secondary)
+                                    .hover(|s| s.bg(theme.bg_hover).text_color(theme.text_primary))
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.set_show_title_bar(value, cx);
+                                }),
+                            )
+                            .child(tr_shared(locale, key))
+                    }),
+            )
+            .into_any_element();
 
         let (theme_infos, theme_selected, theme_current, theme_dir, theme_messages) = {
             let manager = self.theme_manager.read(cx);
@@ -1889,6 +1939,11 @@ impl SettingsWindow {
                 tr_shared(locale, "settings.log_auto_scroll_title"),
                 tr_shared(locale, "settings.log_auto_scroll_desc"),
                 auto_scroll_mode_picker,
+            ))
+            .child(self.render_setting_row(
+                tr_shared(locale, "settings.show_title_bar_title"),
+                tr_shared(locale, "settings.show_title_bar_desc"),
+                show_title_bar_picker,
             ))
             .child(self.render_setting_row(
                 tr_shared(locale, "settings.theme_title"),

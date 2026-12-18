@@ -28,13 +28,23 @@ pub fn run_gui() {
         // `Theme`, including the native-red window-close danger colors.
         ThemeManager::init(config_store.clone(), cx);
         UpdateManager::init(&config_store, cx);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
 
         let bounds = Bounds::centered(None, size(px(1000.), px(660.)), cx);
+        let mut base_options = TitleBar::window_options();
+        if let Some(titlebar) = base_options.titlebar.as_mut() {
+            titlebar.title = Some("Sasha".into());
+        }
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(560.), px(400.))),
             is_resizable: true,
-            ..TitleBar::window_options()
+            ..base_options
         };
 
         open_window(options, cx, move |_, cx| {
@@ -42,5 +52,6 @@ pub fn run_gui() {
             cx.new(move |cx| SashaApp::new(store, cx))
         })
         .expect("Failed to open Sasha window");
+        cx.activate(true);
     });
 }

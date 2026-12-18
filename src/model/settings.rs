@@ -111,6 +111,8 @@ pub struct AppConfig {
     pub log_scroll_mode: LogScrollMode,
     /// Auto-scroll feel when following new incoming messages in an overflowing log area.
     pub log_auto_scroll_mode: LogScrollMode,
+    /// Show a full-width top title bar with the window title instead of floating controls only.
+    pub show_title_bar: bool,
     /// Applies when the next stream capture is attached to its session.
     pub stream_output_scope: StreamOutputScope,
     /// Continue buffering incoming RX data while the receive display is paused.
@@ -159,6 +161,7 @@ impl Default for AppConfig {
             log_wrap: LogWrap::default(),
             log_scroll_mode: LogScrollMode::default(),
             log_auto_scroll_mode: LogScrollMode::default(),
+            show_title_bar: false,
             stream_output_scope: StreamOutputScope::default(),
             receive_while_paused: true,
             scripts: Vec::new(),
@@ -467,22 +470,77 @@ impl ConfigStore {
 }
 
 /// Resolves the `config.toml` path: beside the executable (portable layout), or
-/// `%APPDATA%\Sasha` when the executable's directory is not writable (for example
-/// under `Program Files`) and no config exists there yet.
+/// the platform config directory (`%APPDATA%\Sasha` on Windows,
+/// `~/Library/Application Support/Sasha` on macOS, `$XDG_CONFIG_HOME/sasha` or
+/// `~/.config/sasha` on Linux/Unix) when the executable's directory is not
+/// writable or is inside a macOS `.app` bundle.
 pub fn default_config_path() -> PathBuf {
     let base_dir = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf))
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| PathBuf::from("."));
-    let fallback_dir = std::env::var_os("APPDATA")
-        .filter(|v| !v.is_empty())
-        .map(|appdata| PathBuf::from(appdata).join("Sasha"));
-    resolve_config_path(&base_dir, fallback_dir)
+    resolve_config_path(&base_dir, platform_fallback_config_dir())
+}
+
+fn platform_fallback_config_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("APPDATA")
+            .filter(|v| !v.is_empty())
+            .map(|appdata| PathBuf::from(appdata).join("Sasha"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(|home| {
+                PathBuf::from(home)
+                    .join("Library")
+                    .join("Application Support")
+                    .join("Sasha")
+            })
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(|xdg| PathBuf::from(xdg).join("sasha"))
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(|home| PathBuf::from(home).join(".config").join("sasha"))
+            })
+    }
+}
+
+fn is_macos_app_bundle_dir(dir: &Path) -> bool {
+    let Some(macos_dir) = dir.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if macos_dir != "MacOS" {
+        return false;
+    }
+    let Some(contents_dir) = dir.parent() else {
+        return false;
+    };
+    if contents_dir.file_name().and_then(|name| name.to_str()) != Some("Contents") {
+        return false;
+    }
+    contents_dir
+        .parent()
+        .and_then(|bundle| bundle.file_name())
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.len() > 4 && name[name.len() - 4..].eq_ignore_ascii_case(".app"))
 }
 
 fn resolve_config_path(base_dir: &Path, fallback_dir: Option<PathBuf>) -> PathBuf {
     let preferred = base_dir.join(CONFIG_FILE_NAME);
+    if is_macos_app_bundle_dir(base_dir)
+        && let Some(dir) = fallback_dir
+    {
+        return dir.join(CONFIG_FILE_NAME);
+    }
     if preferred.exists() || dir_is_writable(base_dir) {
         return preferred;
     }
@@ -845,6 +903,30 @@ mod tests {
     }
 
     #[test]
+    fn show_title_bar_defaults_off_and_roundtrips() {
+        let dir = TempDir::new("show-title-bar");
+        let path = dir.file(CONFIG_FILE_NAME);
+        fs::write(&path, "version = 1\nlocale = \"en-US\"\n").unwrap();
+        let mut store = ConfigStore::load_from_path(path.clone());
+        assert!(!store.config().show_title_bar);
+
+        store.update(|cfg| cfg.show_title_bar = true).unwrap();
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains("show_title_bar = true")
+        );
+        assert!(
+            ConfigStore::load_from_path(path.clone())
+                .config()
+                .show_title_bar
+        );
+
+        store.reset_to_default().unwrap();
+        assert!(!ConfigStore::load_from_path(path).config().show_title_bar);
+    }
+
+    #[test]
     fn script_debug_defaults_off_and_roundtrips() {
         let dir = TempDir::new("script-debug");
         let path = dir.file(CONFIG_FILE_NAME);
@@ -995,6 +1077,30 @@ mod tests {
         assert_eq!(
             resolve_config_path(&missing, None),
             missing.join(CONFIG_FILE_NAME)
+        );
+    }
+
+    #[test]
+    fn macos_app_bundle_redirects_writable_bundle_dir_to_fallback() {
+        let dir = TempDir::new("macos-bundle-cfg");
+        let bundle_macos = dir.path.join("Sasha.app").join("Contents").join("MacOS");
+        let bundle_resources = dir
+            .path
+            .join("Sasha.app")
+            .join("Contents")
+            .join("Resources");
+        fs::create_dir_all(&bundle_macos).unwrap();
+        fs::create_dir_all(&bundle_resources).unwrap();
+        let fallback = dir.file("app-support").join("Sasha");
+
+        assert!(is_macos_app_bundle_dir(&bundle_macos));
+        assert!(!is_macos_app_bundle_dir(&bundle_resources));
+        assert!(!is_macos_app_bundle_dir(&dir.path));
+
+        // Even when the bundle directory is writable, never store config inside `.app`.
+        assert_eq!(
+            resolve_config_path(&bundle_macos, Some(fallback.clone())),
+            fallback.join(CONFIG_FILE_NAME)
         );
     }
 
