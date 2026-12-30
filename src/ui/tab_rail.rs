@@ -41,6 +41,8 @@ pub struct TabRail {
     update_available: bool,
     /// Key combination appended to the new-tab tooltip, e.g. `Ctrl+T`.
     new_shortcut: Option<SharedString>,
+    /// Reserve top space for the floating window controls when the full title bar is hidden.
+    reserve_top_bar: bool,
 }
 
 impl TabRail {
@@ -64,11 +66,17 @@ impl TabRail {
             on_open_settings,
             update_available,
             new_shortcut: None,
+            reserve_top_bar: true,
         }
     }
 
     pub fn new_shortcut(mut self, keys: impl Into<SharedString>) -> Self {
         self.new_shortcut = Some(keys.into());
+        self
+    }
+
+    pub fn reserve_top_bar(mut self, reserve: bool) -> Self {
+        self.reserve_top_bar = reserve;
         self
     }
 }
@@ -117,7 +125,11 @@ impl RenderOnce for TabRail {
                     .overflow_y_scroll()
                     .pl_0()
                     .pr_1p5()
-                    .pt(px(38.))
+                    .pt(if self.reserve_top_bar {
+                        px(38.)
+                    } else {
+                        px(6.)
+                    })
                     .pb_1()
                     .gap_1()
                     .children(self.tabs.into_iter().map(move |tab| {

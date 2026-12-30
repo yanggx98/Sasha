@@ -61,6 +61,7 @@ cargo run --locked            # 或：cargo build --release --locked  ->  target
 | `Ctrl+1` … `Ctrl+8`、`Ctrl+9` | 切换到第 1–8 个 / 最后一个会话 |
 | `Alt+1` … `Alt+9` | 发送对应的快捷指令 |
 | `Ctrl+F` | 搜索日志 |
+| `Ctrl+Space` | 暂停 / 恢复接收显示 |
 | `Ctrl+C` | 复制选中文字 |
 
 以上为默认键位，除复制外都可以在**设置 → 快捷键**中修改。

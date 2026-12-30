@@ -211,7 +211,7 @@ theme = "dark"                # built-in id or a file in themes/
 ```
 
 Supported locale values are `en-US` and `zh-CN`; the default is `zh-CN`.
-The log font size presets are 12, 13, 14, and 15 logical pixels. `log_wrap` chooses how a log line wider than the log area wraps: `"anywhere"` (the default) breaks between any two characters so every line is filled, which suits long tokens such as file paths; `"words"` breaks only at spaces, `/` and similar positions, so a long token moves whole to the next line and can leave a large gap. It is also set under **Settings → View → Log Line Wrapping** and takes effect immediately; an unrecognized value falls back to `"anywhere"`. `log_scroll_mode` controls mouse-wheel scrolling feel in the log area: `"snappy"` (the default) eases quickly and stays responsive, `"smooth"` adds a softer glide, and `"instant"` disables easing; precision trackpads always scroll natively. It is also set under **Settings → View → Log Scroll Feel** and takes effect immediately; an unrecognized value falls back to `"snappy"`.
+The log font size presets are 12, 13, 14, and 15 logical pixels. `log_wrap` chooses how a log line wider than the log area wraps: `"anywhere"` (the default) breaks between any two characters so every line is filled, which suits long tokens such as file paths; `"words"` breaks only at spaces, `/` and similar positions, so a long token moves whole to the next line and can leave a large gap. It is also set under **Settings → View → Log Line Wrapping** and takes effect immediately; an unrecognized value falls back to `"anywhere"`. `log_scroll_mode` controls mouse-wheel scrolling feel in the log area: `"snappy"` (the default) eases quickly and stays responsive, `"smooth"` adds a softer glide, and `"instant"` disables easing; precision trackpads always scroll natively. It is also set under **Settings → View → Log Scroll Feel** and takes effect immediately; an unrecognized value falls back to `"snappy"`. `log_auto_scroll_mode` controls how the log area scrolls to follow incoming messages once filled: `"snappy"` (the default) eases quickly, `"smooth"` glides softly, and `"instant"` jumps directly to the bottom. It is also set under **Settings → View → New Message Scroll** and takes effect immediately; an unrecognized value falls back to `"snappy"`. `show_title_bar` (default `false`) switches between the minimal floating window controls and a full-width top title bar with the window title; it is also set under **Settings → View → Show Title Bar** and takes effect immediately.
 Session drafts and connection states are not restored from this file.
 If a malformed TOML file is detected, Sasha attempts to back it up as
 `config.toml.bak` and falls back to defaults.
@@ -229,6 +229,7 @@ every row. Changes apply immediately and are saved in `config.toml`.
 | Next session | `Ctrl+Tab` | The whole key |
 | Previous session | `Ctrl+Shift+Tab` | The whole key |
 | Open log search | `Ctrl+F` | The whole key |
+| Pause / resume receive display | `Ctrl+Space` | The whole key |
 | Jump to session 1–9 | `Ctrl+1` … `Ctrl+9` | The modifier keys only |
 | Send quick command 1–9 | `Alt+1` … `Alt+9` | The modifier keys only |
 
@@ -248,6 +249,7 @@ close_session = "ctrl-w"
 next_session = "ctrl-tab"
 prev_session = "ctrl-shift-tab"
 search = "ctrl-f"
+pause_receive = "ctrl-space"
 jump_session = "ctrl"
 quick_send = "ctrl-alt"
 ```

@@ -3,14 +3,17 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::i18n::{Locale, tr_shared};
 use crate::model::{ReceiveViewState, SendLineEnding};
 use crate::ui::filter_bar::LogFilterBar;
-use crate::ui::motion::{TOGGLE_TRANSITION_MS, TransitionFlag, animate_toggle_colors, lerp_color};
+use crate::ui::motion::{
+    TOGGLE_TRANSITION_MS, TransitionFlag, animate_toggle_colors, lerp_color, transparent_like,
+};
 use crate::ui::theme::NanoTheme;
-use crate::ui::theme_store::send_card_shadow;
+use crate::ui::theme_store::{contrast_foreground, send_card_shadow};
 
 pub type ToolbarActionCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -44,6 +47,8 @@ pub struct ReceiveToolbar {
     filter_panel: Option<LogFilterBar>,
     /// `(collapsed, callback)`: fold/unfold toggle for the send card, shown at the right end.
     send_collapse: Option<(bool, ToolbarActionCallback)>,
+    /// Key combination appended to the pause tooltip, e.g. `Ctrl+Space`.
+    pause_shortcut: Option<SharedString>,
     /// Key combination appended to the search tooltip, e.g. `Ctrl+F`.
     search_shortcut: Option<SharedString>,
     /// `(copied, callback)`: "copy all" button; `copied` shows the confirmation tick.
@@ -101,6 +106,7 @@ impl ReceiveToolbar {
             filter: None,
             filter_panel: None,
             send_collapse: None,
+            pause_shortcut: None,
             search_shortcut: None,
             copy_all: None,
         }
@@ -114,6 +120,11 @@ impl ReceiveToolbar {
 
     pub fn send_collapse(mut self, collapsed: bool, callback: ToolbarActionCallback) -> Self {
         self.send_collapse = Some((collapsed, callback));
+        self
+    }
+
+    pub fn pause_shortcut(mut self, keys: impl Into<SharedString>) -> Self {
+        self.pause_shortcut = Some(keys.into());
         self
     }
 
@@ -198,6 +209,86 @@ impl ReceiveToolbar {
         self.tool_button(id, tooltip, toggle_flag, on_click, label.into_any_element())
     }
 
+    fn pause_tool_button(&self) -> AnyElement {
+        let paused = self.state.paused;
+        let flag = TransitionFlag {
+            active: paused,
+            epoch: self.rx_pause_flag.epoch,
+        };
+        let base_tip = tr_shared(
+            self.locale,
+            if paused {
+                "tooltip.rx_resume"
+            } else {
+                "tooltip.rx_pause"
+            },
+        );
+        let tooltip: SharedString = match &self.pause_shortcut {
+            Some(keys) => format!("{base_tip} ({keys})").into(),
+            None => base_tip,
+        };
+        let (bg_from, bg_to) = flag.color_pair(
+            transparent_like(self.theme.accent_blue),
+            self.theme.accent_blue,
+        );
+        let (fg_from, fg_to) = flag.color_pair(
+            self.theme.text_secondary,
+            contrast_foreground(self.theme.accent_blue),
+        );
+        let hover_bg = if paused {
+            self.theme.accent_blue_hover
+        } else {
+            self.theme.bg_hover
+        };
+        let hover_fg = if paused {
+            contrast_foreground(self.theme.accent_blue_hover)
+        } else {
+            self.theme.text_primary
+        };
+        let on_click = self.on_toggle_pause.clone();
+        let base = div()
+            .id("rx-tool-pause")
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(22.))
+            .min_w(px(22.))
+            .when(paused, |this| this.px_2().gap_1())
+            .when(!paused, |this| this.px_1())
+            .rounded(px(6.))
+            .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .cursor_pointer()
+            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                on_click(window, cx);
+            })
+            .child(
+                Icon::new(if paused {
+                    LucideIcon::Play
+                } else {
+                    LucideIcon::Pause
+                })
+                .size(px(if paused { 12. } else { 14. })),
+            )
+            .when(paused, |this| {
+                this.child(tr_shared(self.locale, "tooltip.rx_paused_label"))
+            });
+
+        animate_toggle_colors(
+            base,
+            "rx-tool-pause",
+            flag,
+            TOGGLE_TRANSITION_MS,
+            move |el, delta| {
+                el.bg(lerp_color(bg_from, bg_to, delta))
+                    .text_color(lerp_color(fg_from, fg_to, delta))
+            },
+        )
+    }
+
     fn icon_tool_button(
         &self,
         id: &'static str,
@@ -257,16 +348,7 @@ impl RenderOnce for ReceiveToolbar {
                 self.on_toggle_timestamp.clone(),
             ))
             .child(div().w(px(1.)).h(px(14.)).mx_1().bg(self.theme.border_card))
-            .child(self.icon_tool_button(
-                "rx-tool-pause",
-                LucideIcon::Pause,
-                tr_shared(locale, "tooltip.rx_pause"),
-                Some(TransitionFlag {
-                    active: self.state.paused,
-                    epoch: self.rx_pause_flag.epoch,
-                }),
-                self.on_toggle_pause.clone(),
-            ))
+            .child(self.pause_tool_button())
             .child(self.icon_tool_button(
                 "rx-tool-auto-scroll",
                 LucideIcon::ArrowDownToLine,

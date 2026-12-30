@@ -154,17 +154,19 @@ pub enum ShortcutAction {
     NextSession,
     PrevSession,
     Search,
+    PauseReceive,
     JumpSession,
     QuickSend,
 }
 
 impl ShortcutAction {
-    pub const ALL: [ShortcutAction; 7] = [
+    pub const ALL: [ShortcutAction; 8] = [
         Self::NewSession,
         Self::CloseSession,
         Self::NextSession,
         Self::PrevSession,
         Self::Search,
+        Self::PauseReceive,
         Self::JumpSession,
         Self::QuickSend,
     ];
@@ -186,6 +188,7 @@ impl ShortcutAction {
             Self::NextSession => "next_session",
             Self::PrevSession => "prev_session",
             Self::Search => "search",
+            Self::PauseReceive => "pause_receive",
             Self::JumpSession => "jump_session",
             Self::QuickSend => "quick_send",
         }
@@ -208,6 +211,7 @@ impl ShortcutAction {
                 chord(Modifiers::new(false, false, false, true), "f")
             }
             Self::Search => chord(ctrl, "f"),
+            Self::PauseReceive => chord(ctrl, "space"),
             Self::JumpSession => Binding::Mods(ctrl),
             Self::QuickSend => Binding::Mods(Modifiers::new(false, true, false, false)),
         }
@@ -312,7 +316,7 @@ fn parse_binding(action: ShortcutAction, text: &str) -> Option<Binding> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shortcuts {
-    entries: [Binding; 7],
+    entries: [Binding; 8],
 }
 
 impl Default for Shortcuts {
